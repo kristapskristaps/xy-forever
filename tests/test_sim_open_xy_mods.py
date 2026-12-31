@@ -3,6 +3,7 @@ config.json, listed and undone on Review, and made in settings.json (everything 
 SHIFT + m4's. The rules of the files themselves: tests/native/open_xy_mods_test.cpp; the pages: tests/test_ui_mods.py. Needs clang++ and the private stock
 1.2.1 images (skipped without them). No device access."""
 
+import contextlib
 import hashlib
 import json
 import re
@@ -57,7 +58,8 @@ class ModsPage(I.PackSetup):
         else:
             self.settings.write_bytes(mod_settings(STARTED, options={'heap': [1, 2.50]}, later=None))
         for title, mod, kind in mods:
-            (self.root / FOLDER / (mod + '.xymod')).write_bytes(mod_package(title, mod, kind))
+            told = 'About %s.' % title if 'description' in name and mod != 'tide' else None
+            (self.root / FOLDER / (mod + '.xymod')).write_bytes(mod_package(title, mod, kind, about=told))
         if 'many' not in name and 'first_start' not in name:
             (self.root / 'open-xy/logs/status-audio.json').write_bytes(mod_status(STARTED))
         self.state = self.root / 'open-xy/state.json'
@@ -82,12 +84,21 @@ class ModsPage(I.PackSetup):
         self.press(*self.home_row('mods'))
 
     def waits(self, *want):
-        """The switches kept in config.json (none: no such field), settings.json untouched."""
+        """The switches kept in config.json (none: no such field), settings.json untouched. A mod to be deleted: !ID, and
+        its switch when it was turned before that."""
 
         def kept():
             path = self.root / 'xy-forever/config.json'
             desired = json.loads(path.read_bytes())['desired'] if path.exists() else {}
-            return sorted(','.join(desired.get('mod_switches', [])).split(',')) if 'mod_switches' in desired else []
+            switches = ','.join(desired.get('mod_switches', [])).split(',') if 'mod_switches' in desired else []
+            out = []
+            for switch in switches:
+                if mark := re.fullmatch(r'!([0-7])[0-9a-f]{8}(.*)', switch):  # (open_xy_mods.hpp switches)
+                    on, was = bool(int(mark[1]) & 4), bool(int(mark[1]) & 1)
+                    out += ['!' + mark[2]] + (['-+'[on] + mark[2]] if on != was else [])
+                else:
+                    out.append(switch)
+            return sorted(out)
 
         self.until(lambda: kept() == sorted(want), 'waiting: %s' % (want,), 100)
 
@@ -154,6 +165,37 @@ class ModsPage(I.PackSetup):
         self.os_runs()
         self.assertEqual(self.settings.read_bytes(), before)
         self.assertFalse(any(' plan_now=1 ' in line for line in self.log()))
+
+    def about(self, want):
+        """The selected mod's description as the page has it: "ID: text", "-" for none."""
+        self.until(lambda: (self.lines('] mods about: ') or [''])[-1] == want, want, 100)
+
+    def test_the_description_comes_once_the_selection_rests(self):
+        self.open_mods()
+        self.about('glass: About Glass Bell.')
+        self.press(NEXT)
+        self.about('bus: About Night Bus.')
+        self.press(NEXT)  # one without a description
+        self.page(9, 3, 'tide')
+        self.sim.settle()
+        self.about('tide: -')
+        seen = len(self.lines('] mods about: '))
+        self.press(*[NEXT] * 4)
+        self.about('quiet: About Quiet Room.')
+        for line in self.lines('] mods about: ')[seen:]:  # never another mod's
+            mod, text = line.split(': ', 1)
+            title = next(title for title, id, _ in MODS if id == mod)
+            self.assertIn(text, ('-', 'About %s.' % title))
+        # replaced while it shows: the new file's; then one that says too much, and one that is cut
+        path = '/yaffs2/' + FOLDER + '/quiet.xymod'
+        self.put(path, mod_package('Quiet Room', 'quiet', 'effect', about='Another text.'))
+        self.about('quiet: Another text.')
+        far = mod_package('Quiet Room', 'quiet', 'effect', about='x' * 9000)  # (its manifest is past the first piece)
+        self.put(path, far)
+        self.about('quiet: ' + 'x' * 255)
+        self.put(path, far[:5000])
+        self.about('quiet: -')
+        self.page(9, 3, 'quiet', 'quiet', '', 'on', 'The file is damaged.')
 
     def test_shift_m4_switches_them_and_stays(self):
         before = json.loads(self.settings.read_bytes())
@@ -264,6 +306,308 @@ class ModsPage(I.PackSetup):
             self.open_mods()
         self.assertGreaterEqual(ends, {(True, False), (True, True)})  # before the write, and between it and the record
 
+    def files(self):
+        return {path.stem: path.read_bytes() for path in (self.root / FOLDER).iterdir()}
+
+    def put_read(self, path, data):
+        """put, then until the menu has read the mods again."""
+        read = len(self.lines('] mods: '))
+        self.put(path, data)
+        self.until(lambda: len(self.lines('] mods: ')) > read, 'the mods read again', 100)
+
+    def test_m2_deletes_a_mod_at_the_next_boot(self):
+        """On, off, with a switch that waits, damaged: each file goes, its mod off, everything else byte for byte."""
+        path = self.root / FOLDER / 'glass.xymod'
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        self.put_read('/yaffs2/' + FOLDER + '/glass.xymod', path.read_bytes()[:-4])
+        before = mod_settings(STARTED, options={'tide': {'a': 1.5}}, later=None)
+        self.put_read('/yaffs2/open-xy/settings.json', before)
+        files = self.files()
+        self.open_mods()
+        self.press(*[NEXT] * 8)  # (a damaged file is the last)
+        self.page(9, 3, 'glass', 'glass', '', 'off', 'The file is damaged.')
+        self.press(M2, *[BACK] * 7, M2)
+        self.page(9, 2, 'tide', 'Tide Organ', 'synth', 'delete', '')
+        self.press(NEXT, FLIP, M2, NEXT, FLIP, M2, M2)  # paper: off, then marked; water: on, marked, kept
+        self.page(9, 2, 'water', 'Under Water', 'sampler', 'on')
+        self.changes('Changes: 4: Tide Organ=delete; Paper Drum=delete; Under Water=on; glass=delete')
+        self.waits('!glass', '!tide', '-paper', '!paper', '+water')
+        self.assertEqual((self.settings.read_bytes(), self.files()), (before, files))
+        self.press(M1)
+        self.apply()
+        self.waits()
+        for gone in ('glass', 'tide', 'paper'):
+            del files[gone]
+        self.assertEqual(self.files(), files)
+        want = json.loads(before)
+        want['modules'] |= {'tide': {'enabled': False}, 'paper': {'enabled': False}, 'water': {'enabled': True}}
+        self.assertEqual(json.loads(self.settings.read_bytes()), want)
+        self.assertIn(b'"options": {"tide": {"a": 1.5}}', self.settings.read_bytes())
+        self.assertEqual(self.state.read_bytes(), b'{"mine":"open-xy"}')
+        self.press(*self.home_row('mods'))
+        self.page(6, 2)
+        # added again: a mod like any other, off until it is turned on
+        self.put('/yaffs2/' + FOLDER + '/tide.xymod', mod_package('Tide Organ', 'tide', 'synth'))
+        self.page(7, 2)
+        self.waits()
+
+    def test_deleting_a_mod_that_is_off_leaves_the_settings_alone(self):
+        before = self.settings.read_bytes()
+        self.open_mods()
+        self.page(9, 3, 'glass')
+        self.press(M2, M1, M4)  # by the boot, at once
+        self.os_runs()
+        self.assertEqual((self.settings.read_bytes(), len(self.files())), (before, 8))
+        self.assertNotIn('glass', self.files())
+        shown = [line.split(' title=')[1].split(' ', 2)[:2] for line in self.log() if ' title=Deleting ' in line]
+        self.assertEqual(shown[:1], [['Deleting', 'mods']])
+
+    def test_a_delete_is_undone_on_its_page_and_on_review(self):
+        before, files = self.settings.read_bytes(), self.files()
+        self.open_mods()
+        self.page(9, 3, 'glass')
+        self.press(M2, M2)
+        self.page(9, 3, 'glass', 'Glass Bell', 'synth', 'off')
+        self.press(FLIP, M2, NEXT, NEXT, M2, M1)
+        self.changes('Changes: 2: Glass Bell=delete; Tide Organ=delete')
+        self.waits('+glass', '!glass', '!tide')
+        self.press(M1, M2)  # the mark alone: its switch waits as before
+        self.changes('Changes: 2: Glass Bell=on; Tide Organ=delete')
+        self.waits('+glass', '!tide')
+        self.press(M1, *self.home_row('mods'), BACK, BACK, M2, M1, M1, M3)  # undo all: nothing waits
+        self.changes('No changes:')
+        self.waits()
+        self.assertEqual((self.settings.read_bytes(), self.files()), (before, files))
+        # Review stays, empty: m1 leaves it. So it does once m2 undoes the last one
+        for undo in (None, M2):
+            if undo:
+                self.press(*self.home_row('mods'), M2, M1)
+                self.changes('Changes: 1: Glass Bell=delete')
+                self.press(M1, undo)
+                self.changes('No changes:')
+            pages = len(self.lines('] menu: screen '))
+            self.press(M1)
+            self.until(lambda n=pages: self.lines('] menu: screen ')[n:], 'a page left', 100)
+            self.assertEqual([line.split()[0] for line in self.lines('] menu: screen ')[pages:]], ['0'])
+
+    def test_a_delete_outlasts_the_power_and_the_next_start_makes_it(self):
+        self.open_mods()
+        self.page(9, 3, 'glass')
+        self.press(NEXT, NEXT, M2)
+        self.waits('!tide')
+        self.power_play(startup_ready=True)
+        self.changes('Changes: 1: Tide Organ=delete')
+        self.assertIn('tide', self.files())
+        self.plain()
+        self.assertNotIn('tide', self.files())
+        self.assertEqual(sorted(self.on()), ['paper', 'quiet'])
+        self.waits()
+
+    def mark_tide(self):
+        """m2 on tide, the menu's home again."""
+        self.press(*self.home_row('mods'), *[BACK] * 9, NEXT, NEXT, M2, M1)
+        self.waits('!tide')
+
+    def plan_failed(self):
+        """SHIFT + m4 on Home, until the plan has ended with a reason. The reason."""
+        ended = len(self.lines('menu: save failed'))
+        self.key(SHIFT, 1)
+        self.press(M4)
+        self.key(SHIFT, 0)
+        self.until(lambda: len(self.lines('menu: save failed')) > ended, 'the plan failed', 100)
+        return self.lines('menu: save failed')[-1]
+
+    def test_an_xyf_that_knows_no_mark_keeps_a_mod_it_adds_again(self):
+        """xyf 0.7.1: once settings.json has a mod on, it sends +ID for each -ID in config.get, nothing else."""
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        self.press(*self.home_row('mods'), FLIP, M2, NEXT, NEXT, M2)  # glass: off, turned on, then marked; tide: on
+        self.waits('+glass', '!glass', '!tide')
+        there = self.waiting().split(',')
+        self.assertEqual(sorted(there), ['!+glass', '!+tide', '-glass', '-tide'])
+        for mod in ('glass', 'tide'):
+            settings = open_xy_mods.merge_settings(self.settings.read_bytes(), [mod])
+            if settings != self.settings.read_bytes():
+                self.put_read('/yaffs2/open-xy/settings.json', settings)
+            again = ['+' + mod for switch in there if switch == '-' + mod]
+            self.assertEqual(self.switch(','.join(again))[0], ids.S_OK)
+        self.waits()
+        self.plain()
+        self.assertEqual((sorted(self.on()), len(self.files())), (['glass', 'paper', 'quiet', 'tide'], 9))
+
+    def test_a_file_that_cannot_be_deleted_stops_no_start(self):
+        """The mod is off, the others marked go, the mark stays for the next start, and the menu says so."""
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        self.sim.settle()
+        self.mark_tide()
+        self.sim.settle()
+        folder = self.root / FOLDER
+        folder.chmod(0o555)
+        try:
+            self.plain()
+            self.assertEqual((sorted(self.on()), len(self.files())), (['paper', 'quiet'], 9))
+            self.waits('!tide')
+            self.power_play(startup_ready=True)
+            line = "Can't delete a mod: undo it on Review."
+            self.until(lambda: self.lines('] menu: line: ' + line), line, 100)
+            self.changes('Changes: 1: Tide Organ=delete')
+            self.sim.settle()
+            self.assertIn(line, self.plan_failed())
+            self.waits('!tide')
+        finally:
+            folder.chmod(0o755)
+        self.sim.settle()
+        self.plain()
+        self.assertEqual((sorted(self.on()), len(self.files())), (['paper', 'quiet'], 8))
+        self.waits()
+
+    def test_a_delete_undone_after_its_plan_failed_leaves_the_mod_as_it_was(self):
+        before = json.loads(self.settings.read_bytes())
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        folder = self.root / FOLDER
+        for restart in (False, True):
+            self.sim.settle()
+            self.mark_tide()
+            self.sim.settle()
+            folder.chmod(0o555)
+            try:
+                self.plan_failed()
+            finally:
+                folder.chmod(0o755)
+            self.assertNotIn('tide', self.on())
+            self.sim.settle()
+            if restart:
+                self.power_play(startup_ready=True)
+            self.changes('Changes: 1: Tide Organ=delete')
+            self.press(M1, M3)  # undo all
+            self.waits('+tide')
+            self.press(M1)
+            self.sim.settle()
+            self.apply()
+            self.assertEqual(json.loads(self.settings.read_bytes()), before)
+            self.assertIn('tide', self.files())
+            self.waits()
+
+    def test_a_delete_undone_after_a_cut_leaves_the_mod_as_it_was(self):
+        """Cut between settings.json and the file, which the next start can't delete either: the mark, taken away, leaves
+        a mod that was on on, and one that was turned off before off. saved: config.json had the mark before the plan."""
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        folder = self.root / FOLDER
+        for keys, saved, step, want in (
+            ((M2,), False, 13, ['+tide']),
+            ((M2,), True, 5, ['+tide']),
+            ((FLIP, M2), True, 5, []),
+        ):
+            with self.subTest(keys=keys, saved=saved, step=step):
+                self.sim.settle()
+                self.press(*self.home_row('mods'), *[BACK] * 9, NEXT, NEXT, *keys, M1)
+                self.changes('Changes: 1: Tide Organ=delete')
+                if saved:
+                    self.waits('!tide', *(['-tide'] if len(keys) > 1 else []))
+                    self.sim.settle()
+                cuts = self.sim.status()['cuts']
+                folder.chmod(0o555)
+                self.sim.set('cut_after', step)
+                self.key(SHIFT, 1)
+                with contextlib.suppress(OSError):
+                    self.press(M4)
+                    self.key(SHIFT, 0)
+                self.until(lambda n=cuts: self.sim.status()['cuts'] > n, 'the cut', 100)
+                self.sim.set('cut_after', 0)
+                self.power_play(startup_ready=True)
+                self.changes('Changes: 1: Tide Organ=delete')
+                self.sim.settle()
+                folder.chmod(0o755)
+                self.assertEqual(sorted(self.on()), ['paper', 'quiet'])
+                self.press(M1, M2)
+                self.waits(*want)
+                self.sim.control('power off')
+                self.settings.write_bytes(mod_settings(STARTED))
+                self.power_play(startup_ready=True)
+                self.changes('No changes:')
+
+    def test_a_mod_kept_after_a_plan_that_ended_early_can_be_marked_again(self):
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        self.sim.settle()
+        self.mark_tide()
+        self.sim.settle()
+        self.save('enable', 'test.tfw', ('test.tfw', None))
+        (self.inbox / 'test.tfw').write_bytes(self.data[:-4000])
+        self.plan_failed()  # before its mods step
+        self.sim.settle()
+        self.press(*self.home_row('mods'), *[BACK] * 9, NEXT, NEXT, M2)
+        self.waits()
+        self.press(M2)
+        self.waits('!tide')
+
+    def test_a_file_put_in_its_place_is_not_deleted(self):
+        """While the menu runs, and between two starts: the same mod again, with the same header and size."""
+        path = '/yaffs2/' + FOLDER + '/tide.xymod'
+        damaged = bytearray(mod_package('Tide Organ', 'tide', 'synth', size=6000))
+        whole = bytes(damaged)
+        damaged[-1] ^= 1
+        self.until(lambda: self.lines('] mods: '), 'the mods read', 100)
+        self.put_read(path, bytes(damaged))
+        self.open_mods()
+        self.page(9, 3, 'glass')
+        self.press(NEXT, NEXT, M2)
+        self.waits('!tide')
+        self.sim.settle()
+        self.put_read(path, whole)
+        self.changes('No changes:')
+        self.waits()
+        self.press(M2)
+        self.waits('!tide')
+        self.sim.settle()
+        self.sim.control('power off')
+        fresh = self.root / FOLDER / 'new'
+        fresh.write_bytes(whole)
+        fresh.rename(self.root / FOLDER / 'tide.xymod')
+        before = self.settings.read_bytes()
+        self.plain()
+        self.assertEqual(self.files()['tide'], whole)
+        self.assertEqual(self.settings.read_bytes(), before)
+        self.waits()
+
+    def test_a_cut_while_deleting_is_finished_by_the_next_start(self):
+        """At each write of the plan. The mod is off before its file goes, and never a file without its mark."""
+        ends = set()
+        self.open_mods()
+        for step in range(1, 12):
+            self.page(9, 3, 'glass')
+            self.press(NEXT, NEXT, M2, M1)
+            self.waits('!tide')
+            self.sim.settle()
+            cuts, ended = self.sim.status()['cuts'], len(self.lines('menu: plan ended, the menu stays'))
+            self.sim.set('cut_after', step)
+            self.key(SHIFT, 1)
+            try:
+                self.press(M4)
+                self.key(SHIFT, 0)
+            except OSError:
+                self.assertEqual(self.sim.status()['cuts'], cuts + 1)
+            done = lambda: len(self.lines('menu: plan ended, the menu stays')) > ended
+            self.until(lambda: self.sim.status()['cuts'] > cuts or done(), 'the cut or the end', 100)
+            cut = self.sim.status()['cuts'] > cuts
+            self.sim.set('cut_after', 0)
+            on = 'tide' in self.on() if self.settings.exists() else None
+            there = 'tide' in self.files()
+            self.assertFalse(on and not there)
+            ends.add((cut, on, there))
+            self.plain()
+            self.assertNotIn('tide', self.files())
+            self.assertEqual((sorted(self.on()), len(self.files())), (['paper', 'quiet'], 8))
+            self.assertEqual(self.state.read_bytes(), b'{"mine":"open-xy"}')
+            self.waits()
+            if not cut:
+                break
+            self.sim.control('power off')
+            (self.root / FOLDER / 'tide.xymod').write_bytes(mod_package('Tide Organ', 'tide', 'synth'))
+            self.settings.write_bytes(mod_settings(STARTED))
+            self.power_play(startup_ready=True)
+            self.open_mods()
+        # before the settings, between them and the file, between it and the record, and none
+        self.assertGreaterEqual(ends, {(True, True, True), (True, False, True), (True, False, False)})
+
     def test_all_on_and_off(self):
         before = self.settings.read_bytes()
         self.open_mods()
@@ -325,6 +669,14 @@ class ModsPage(I.PackSetup):
         self.assertEqual(self.switch('-bus')[0], ids.S_OK)
         self.waits('-bus')
         self.assertEqual(open_xy_mods.enable(self.dev, {'bus': b''}, {}), (True, 'mods turned on: 1'))
+        self.waits()
+        # to be deleted in the menu: said without the file's print; added or switched by a computer, it stays
+        self.press(*self.home_row('mods'), NEXT)
+        self.page(9, 4, 'bus')
+        self.press(M2)
+        self.waits('!bus')
+        self.assertEqual(self.waiting(), '-bus,!+bus')
+        self.assertEqual(self.switch('+bus')[0], ids.S_OK)
         self.waits()
         # its mod deleted: the wish goes
         self.assertEqual(self.switch('+water')[0], ids.S_OK)

@@ -1,4 +1,5 @@
 #include "content/open_xy_mods.hpp"
+#include "platform/crc32.hpp"
 #include "../../native/text.hpp"
 namespace xyf { namespace open_xy {
 namespace xt = xyf_core::text;
@@ -264,6 +265,7 @@ uint32_t row_of(Table& t, const char* id, uint32_t n, bool make) {
     r.id[n] = 0;
     copy(r.name, r.id, sizeof(r.name));
     r.version[0] = r.kind[0] = 0;
+    r.print = r.marked = r.mark = 0;
     r.crc = r.size = r.needs = r.last_crc[0] = r.last_crc[1] = 0;
     r.other[0] = r.other[1] = no_row;
     r.reason[0] = r.reason[1] = r.refused = r.listed = r.flags = r.problem = 0;
@@ -292,13 +294,22 @@ void list_end(Table& t) {
     for (uint32_t i = 0; i != t.count; ++i) {
         Row& r = t.rows[i];
         if (r.flags & f_seen) r.flags |= f_file;
-        else {
-            r.flags &= uint8_t(~(f_file | f_crc));
-            r.kept = 0;
-        }
+        else file_gone(r);
     }
 }
 
+uint32_t print_of(uint32_t inode, uint32_t size, const uint8_t* data, uint32_t n) {
+    uint8_t own[8];
+    for (uint32_t i = 0; i != 8; ++i) own[i] = uint8_t((i < 4 ? inode : size) >> 8 * (i & 3u));
+    const uint32_t crc = crc::update(crc::update(0, own, 8), data, n);
+    return crc ? crc : 1u;
+}
+void file_gone(Row& r) {
+    r.flags &= uint8_t(~(f_file | f_crc | f_head));
+    r.print = r.kept = 0;
+    unmark(r);
+    turn(r, (r.flags & f_saved) != 0);
+}
 void unread(Row& r) {
     copy(r.name, r.id, sizeof(r.name));
     r.version[0] = r.kind[0] = 0;
@@ -366,6 +377,31 @@ void manifest(Row& r, const char* text, uint32_t n) {
     }
 }
 
+void about(const char* text, uint32_t n, char* out, uint32_t room) {
+    Json j(text, 0, n);
+    Span root, v;
+    uint32_t version = 0, o = 0;
+    out[0] = 0;
+    if (!record(text, n, "\"open-xy.module\"", j, root, version) || !field(j, root, "description", v) ||
+        text[v.at] != '"')
+        return;
+    for (uint32_t i = v.at + 1; i + 1 < v.end && o + 1 < room; ++i) { // (an escape is whole: string() has checked it)
+        uint32_t c = uint8_t(text[i]);
+        if (c == '\\') {
+            c = uint8_t(text[++i]);
+            if (c == 'u') {
+                c = 0;
+                for (uint32_t k = 0; k != 4; ++k) c = c << 4 | xt::hex_digit(xt::lower(text[++i]));
+            } else if (c != '"' && c != '\\' && c != '/') c = ' '; // \n, \t and the like
+        }
+        if (c == '\n' || c == '\t' || c == '\r') c = ' ';
+        if (c < ' ' || c > '~' || (c == ' ' && (!o || out[o - 1] == ' '))) continue;
+        out[o++] = char(c);
+    }
+    if (o && out[o - 1] == ' ') --o;
+    out[o] = 0;
+}
+
 void read_settings(Table& t, const char* text, uint32_t n) {
     for (uint32_t i = 0; i != t.count; ++i) { // bit f_seen: a change not saved yet (it stays)
         Row& r = t.rows[i];
@@ -388,7 +424,11 @@ void read_settings(Table& t, const char* text, uint32_t n) {
     for (uint32_t i = 0; i != t.count; ++i) {
         Row& r = t.rows[i];
         const bool now = (r.flags & f_saved) != 0;
-        if (!(r.flags & f_seen) || fixed(t)) turn(r, now);
+        if (!(r.flags & f_seen) || fixed(t)) {
+            turn(r, now);
+            r.mark = uint8_t((r.mark & ~m_was) | (now ? m_was : 0)); // (a computer changed it since it was marked)
+        }
+        if (fixed(t)) unmark(r);
         r.flags &= uint8_t(~f_seen);
     }
 }
@@ -400,28 +440,59 @@ bool settings_whole(const char* text, uint32_t n) {
 }
 void settings_unread(Table& t) {
     t.settings = s_unread;
-    for (uint32_t i = 0; i != t.count; ++i) t.rows[i].flags &= uint8_t(~(f_on | f_saved));
+    for (uint32_t i = 0; i != t.count; ++i) {
+        t.rows[i].flags &= uint8_t(~(f_on | f_saved));
+        unmark(t.rows[i]);
+    }
 }
 void put_back(Table& t, bool additions) {
     for (uint32_t i = 0; i != t.count; ++i) {
         Row& r = t.rows[i];
-        if (!additions || on(r)) turn(r, (r.flags & f_saved) != 0);
+        if (!additions || stays(r)) turn(r, (r.flags & f_saved) != 0);
+        if (!additions) unmark(r);
     }
 }
+uint32_t wire(const char* text, uint32_t n, char* out) {
+    uint32_t o = 0;
+    for (uint32_t i = 0; i < n;) {
+        uint32_t end = i;
+        while (end < n && text[end] != ',') ++end;
+        const bool mark = text[i] == '!' && end - i > 10;
+        const uint32_t id = end - (mark ? i + 10 : i);
+        if (o + (mark ? 2 * id + 5 : id + 1) >= switches_bytes) break; // (switches has seen to it)
+        if (o) out[o++] = ',';
+        for (uint32_t twice = mark ? 2 : 1; twice--;) {
+            if (mark && twice) out[o++] = '-';
+            else if (mark) {
+                out[o++] = ',';
+                out[o++] = '!';
+                out[o++] = uint32_t(text[i + 1] - '0') & mark_on ? '+' : '-';
+            }
+            for (uint32_t k = end - id; k != end; ++k) out[o++] = text[k];
+        }
+        i = end + 1;
+    }
+    return o;
+}
 bool switches(Table& t, char* out) {
-    uint32_t n = 0;
+    static const char digits[] = "0123456789abcdef";
+    uint32_t n = 0, sent = 0; // sent: its bytes as wire has it
     out[0] = 0;
     for (uint32_t i = 0; i != t.count; ++i) {
         Row& r = t.rows[i];
-        if (!edited(r)) continue;
         if (!(r.flags & f_file)) {
             turn(r, (r.flags & f_saved) != 0);
-            continue;
+            unmark(r);
         }
-        const uint32_t length = xt::length(r.id);
-        if (n + length + 3 > switches_bytes) return false; // a comma, the sign, the NUL
+        if (!gone(r) && !edited(r)) continue;
+        const uint32_t id = xt::length(r.id);
+        sent += gone(r) ? 2 * id + 5 : id + 2;
+        if (n + id + (gone(r) ? 12 : 3) > switches_bytes || sent >= switches_bytes)
+            return false; // a comma, what is before the ID, the NUL
         if (n) out[n++] = ',';
-        out[n++] = on(r) ? '+' : '-';
+        out[n++] = gone(r) ? '!' : on(r) ? '+' : '-';
+        if (gone(r)) out[n++] = digits[(on(r) ? mark_on : 0u) | (r.mark & (m_was | m_failed))];
+        for (uint32_t k = 32; gone(r) && k; k -= 4) out[n++] = digits[r.marked >> (k - 4) & 15u];
         for (const char* c = r.id; *c; ++c) {
             if (*c < ' ' || *c > '~' || *c == ',' || *c == '"' || *c == '\\') return false;
             out[n++] = *c;
@@ -430,23 +501,53 @@ bool switches(Table& t, char* out) {
     }
     return true;
 }
-void switch_mods(Table& t, const char* text) {
+void switch_mods(Table& t, const char* text, bool own) {
     while (*text) {
         uint32_t n = 0;
         while (text[n] && text[n] != ',') ++n;
-        const uint32_t i = n > 1 && (*text == '+' || *text == '-') ? row_of(t, text + 1, n - 1, false) : no_row;
-        if (i != no_row) turn(t.rows[i], *text == '+');
+        const bool marks = own && *text == '!' && n > 10;
+        const uint32_t id = marks ? 10 : 1;
+        const uint32_t i =
+            n > 1 && (marks || *text == '+' || *text == '-') ? row_of(t, text + id, n - id, false) : no_row;
+        if (i != no_row) {
+            Row& r = t.rows[i];
+            uint8_t b[4];
+            const uint32_t digit = uint32_t(text[1] - '0');
+            if (!marks) {
+                turn(r, *text == '+');
+                if (!own) unmark(r);
+            } else if (digit < 8 && xt::hex_bytes(text + 2, 8, b, 4)) {
+                r.marked = uint32_t(b[0]) << 24 | uint32_t(b[1]) << 16 | uint32_t(b[2]) << 8 | b[3];
+                r.mark = uint8_t(digit & (m_was | m_failed));
+                turn(r, (digit & mark_on) != 0);
+            }
+        }
         text += text[n] ? n + 1 : n;
     }
 }
 bool unsaved(const Table& t) {
     for (uint32_t i = 0; i != t.count; ++i)
-        if (edited(t.rows[i])) return true;
+        if (due(t.rows[i])) return true;
     return false;
+}
+bool drop_marks(Table& t) {
+    bool any = false;
+    for (uint32_t i = 0; i != t.count; ++i) {
+        Row& r = t.rows[i];
+        if (!gone(r) || !r.print || r.print == r.marked) continue;
+        unmark(r);
+        any = true;
+    }
+    return any;
+}
+uint32_t count(const Table& t) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i != t.files; ++i) n += !gone(t.rows[t.order[i]]);
+    return n;
 }
 uint32_t count_on(const Table& t) {
     uint32_t n = 0;
-    for (uint32_t i = 0; i != t.files; ++i) n += on(t.rows[t.order[i]]);
+    for (uint32_t i = 0; i != t.files; ++i) n += stays(t.rows[t.order[i]]);
     return n;
 }
 
@@ -465,8 +566,8 @@ uint32_t edit_settings(Table& t, const char* text, uint32_t n, char* out, uint32
     bool adds = false;
     for (uint32_t i = 0; i != t.count; ++i) { // f_seen: in the text already
         Row& r = t.rows[i];
-        r.flags = uint8_t((r.flags & ~(f_seen | f_sent)) | (on(r) ? f_sent : 0));
-        adds = adds || (edited(r) && on(r));
+        r.flags = uint8_t((r.flags & ~(f_seen | f_sent)) | (stays(r) ? f_sent : 0));
+        adds = adds || (due(r) && stays(r));
     }
     Out o = {out, 0, room};
     uint32_t enabled = 0;
@@ -483,10 +584,10 @@ uint32_t edit_settings(Table& t, const char* text, uint32_t n, char* out, uint32
             last = value.end;
             const uint32_t i = row_of(t, text + key.at, key.end - key.at, false);
             const bool now = same_field(j, value, "enabled", "true");
-            const bool change = i != no_row && edited(t.rows[i]);
-            enabled += change ? on(t.rows[i]) : now;
+            const bool change = i != no_row && due(t.rows[i]);
+            enabled += change ? stays(t.rows[i]) : now;
             if (!change) continue;
-            const char* const to = on(t.rows[i]) ? "true" : "false";
+            const char* const to = stays(t.rows[i]) ? "true" : "false";
             t.rows[i].flags |= f_seen;
             Span v;
             o.put(text, from, value.at);
@@ -520,14 +621,14 @@ uint32_t edit_settings(Table& t, const char* text, uint32_t n, char* out, uint32
     }
     for (uint32_t i = 0; i != t.count; ++i) {
         const Row& r = t.rows[i];
-        if (!edited(r) || (r.flags & f_seen)) continue;
+        if (!due(r) || (r.flags & f_seen)) continue;
         o.put(empty ? "\n  \"" : ",\n  \"");
         for (const char* c = r.id; *c; ++c) {
             if (*c == '"' || *c == '\\') o.put('\\');
             o.put(*c);
         }
-        o.put(on(r) ? "\": {\"enabled\": true}" : "\": {\"enabled\": false}");
-        enabled += on(r);
+        o.put(stays(r) ? "\": {\"enabled\": true}" : "\": {\"enabled\": false}");
+        enabled += stays(r);
         empty = false;
     }
     if (!has) o.put('}');

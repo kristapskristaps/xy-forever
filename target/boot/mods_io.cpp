@@ -293,8 +293,8 @@ bool menu_state(xyf::menu::State& a) {
         uint32_t marks = 0;
         for (uint32_t i = 0; i != l.count; ++i) {
             const uint32_t k = l.rows[i].kind;
-            marks |= k == xch::k_mod                        ? 1u << xyf::menu::item_mods :
-                     k == xch::k_delete || k == xch::k_pack ? 1u << xyf::menu::item_content :
+            marks |= k == xch::k_mod || k == xch::k_mod_delete ? 1u << xyf::menu::item_mods :
+                     k == xch::k_delete || k == xch::k_pack    ? 1u << xyf::menu::item_content :
                      k == xch::k_startup || k == xch::k_base_delete || k == xch::k_base_import ?
                                                               1u << xyf::menu::item_firmware :
                                                               0u; // other changes: on Review only
@@ -323,7 +323,7 @@ void converge_begin(uint32_t why, uint32_t doubt) {
     sv.marked = sv.stay = sv.stopping = sv.ws_done = sv.tm_done = sv.os_done = sv.os_marked = sv.late = sv.held =
         sv.freed = sv.followed = sv.unrepaired = sv.fresh = sv.settle_units = 0;
     sv.plan_steps = sv.step_now = 0; // the last sequence's: factory_save counts a step before any scan sets them
-    sv.mods = 0;
+    sv.mods = sv.mod_deletes = 0;
     // the plan worked out before its progress screen shows (pack_scan_step), but for the sequences that stay in
     // the menu and are long before any plan: the setup, the start's checks, a resume, saving startup firmware
     sv.shown = why == why_adopt || why == why_tidy || why == why_resume || why == why_persist ? 1u : 0u;
@@ -605,14 +605,14 @@ const char* undo_all(bool& done) {
     for (uint32_t i = changes_list.count; i--;) { // the startup firmware last: a delete mark on the earlier one first
         if (!xch::keep(changes_list.rows[i])) continue;
         bool one = false;
-        const char* const said = undo_change(i, one);
+        const char* const said = undo_change(i, one, true);
         done = done || one;
         if (!one && said) why = said;
     }
     return why;
 }
 
-const char* undo_change(uint32_t row, bool& done) {
+const char* undo_change(uint32_t row, bool& done, bool all) {
     const xch::List& l = changes_list;
     done = false;
     if (row >= l.count || sv.stage != sv_idle) return 0;
@@ -644,6 +644,9 @@ const char* undo_change(uint32_t row, bool& done) {
     }
     case xch::k_mod:
         if (const char* why = usb_menu::mod_undo(r.ref, !r.on)) return why;
+        break;
+    case xch::k_mod_delete:
+        if (const char* why = usb_menu::mod_keep(r.ref, all)) return why;
         break;
     case xch::k_startup: { // the base the last boot started, picked again (saved once quiet, as a pick)
         const char* was = last_startup();

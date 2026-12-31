@@ -55,11 +55,14 @@ export interface ModStatus {
 export interface InstalledMods {
   /** One for each .xymod file, in the OP-XY's order. */
   readonly files: readonly ModFile[];
-  /** With the switches in waiting made. */
+  /** With the switches in waiting made, and those in deleting as they are once they are kept. */
   readonly settings: ModSettings;
   /** The mods the OP-XY's next boot turns on (true) or off, by ID (switchMods); null: an XY Forever that keeps none, and
    * changes the settings at once. */
   readonly waiting: ReadonlyMap<string, boolean> | null;
+  /** The mods (by ID) the next boot deletes, marked on the OP-XY, and whether each is on once it is kept; a
+   * switch sent for one (switchMods) keeps it. */
+  readonly deleting: ReadonlyMap<string, boolean>;
   /** @internal The audio and the GUI processor's status; null: not written yet, or unreadable. */
   readonly audio: ModStatus | null;
   /** @internal */
@@ -230,10 +233,11 @@ export async function installedMods(client: Client, options: CallOptions = {}): 
       files.push({ ...modFile(id, size, new Uint8Array()), problem: "The file can't be read." });
     }
   }
-  const waiting = modSwitchesSupported(client) ? (await configGet(client, options)).mods : null;
+  const saved = await configGet(client, options);
+  const waiting = modSwitchesSupported(client) ? saved.mods : null;
   const stored = readSettings((await readStored(client, options)).from);
   const turned = new Set(stored.on);
-  for (const [id, on] of (stored.state !== 'newer' && waiting) || [])
+  for (const [id, on] of stored.state !== 'newer' && waiting ? [...waiting, ...saved.deleting] : [])
     if (on) turned.add(id);
     else turned.delete(id);
   const settings = { ...stored, on: turned };
@@ -247,7 +251,7 @@ export async function installedMods(client: Client, options: CallOptions = {}): 
   const starting: (Uint8Array | null)[] = [];
   for (const path of STARTING) starting.push(await read(path));
   const held = modsHeld(starting, await read(CRASH));
-  return { files, settings, waiting, audio, gui, skipped, held };
+  return { files, settings, waiting, deleting: saved.deleting, audio, gui, skipped, held };
 }
 
 /** @internal The mods turned on at Open-XY's last start; null: it has not started yet, or left no readable status. */

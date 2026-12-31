@@ -28,11 +28,16 @@ enum Flag : uint8_t {
     f_head = 128    // its header and manifest are read
 };
 enum Problem : uint8_t { p_none = 0, p_damaged, p_misnamed, p_unread };
+// A mark's own bits (Row.mark). m_was: settings.json had the mod on when it was marked, which the plan changes before it
+// deletes the file. m_failed: a plan could not delete it. m_look: the plan has still to see that it is the marked file.
+enum Mark : uint8_t { m_was = 1, m_failed = 2, m_look = 4 };
 struct Row {
     char id[32];      // the file's name without .xymod: the mod's ID in settings.json
     char name[32];
     char version[20]; // "" none; p_misnamed: the ID the file holds
     char kind[12];    // "" not known
+    uint32_t print;  // which file this is (print_of; 0: not known)
+    uint32_t marked; // the print of the file that the next boot deletes (0: none)
     uint32_t crc, size, needs; // its header's CRC-32; the file's bytes; the interface it needs (version_word)
     uint32_t last_crc[2];      // the CRC-32 each processor's status has for it (0: none)
     uint16_t other[2];         // the mod it can't run beside (reason 29): its row, or no_row
@@ -41,6 +46,7 @@ struct Row {
     uint8_t listed;            // bit per processor: its status names the mod
     uint8_t flags, problem;
     uint8_t kept;              // filter_on or filter_off while that lists it: stays there once switched; else 0
+    uint8_t mark;              // Mark, while marked
 };
 // What the Mods page lists: all, the mods that are on, those that are off, or one kind (filter_kinds + its place in the
 // order below).
@@ -66,7 +72,15 @@ static inline bool was(const Row& r) { return (r.flags & f_was) != 0; }
 // (its version: "" when the package has none; a misnamed file's holds its ID instead)
 static inline bool has_version(const Row& r) { return r.problem != p_misnamed && r.version[0]; }
 static inline bool edited(const Row& r) { return ((r.flags & f_on) != 0) != ((r.flags & f_saved) != 0); }
+static inline bool gone(const Row& r) { return r.marked != 0; } // the next boot deletes its file
+static inline bool stays(const Row& r) { return on(r) && !gone(r); } // on after the next boot
+static inline bool due(const Row& r) { return stays(r) != ((r.flags & f_saved) != 0); } // settings.json has to change
 static inline bool fixed(const Table& t) { return t.settings == s_newer || t.settings == s_unread; } // nothing turns
+static inline void unmark(Row& r) { r.marked = r.mark = 0; }
+static inline void mark(Row& r) { // for deletion: the file it is now
+    r.marked = r.print;
+    r.mark = r.flags & f_saved ? m_was : 0;
+}
 static inline void turn(Row& r, bool to) { r.flags = uint8_t(to ? r.flags | f_on : r.flags & ~f_on); }
 
 void clear(Table& t);
@@ -80,26 +94,43 @@ void list_end(Table& t);
 bool head(Row& r, const uint8_t* data, uint32_t n, uint32_t& at, uint32_t& bytes);
 void manifest(Row& r, const char* text, uint32_t n);
 void unread(Row& r); // the file can't be read
+// Tells a file from any other put in its place, by its inode, its size and its first n bytes (never 0).
+uint32_t print_of(uint32_t inode, uint32_t size, const uint8_t* data, uint32_t n);
+// A manifest's description, for the page, into out (room bytes, cut): its spaces and line breaks one space each, what the
+// font lacks left out; "" when it has none.
+static const uint32_t about_bytes = 256; // (Open-XY's site takes 160 characters)
+void about(const char* text, uint32_t n, char* out, uint32_t room);
 // settings.json's text (n 0: missing). Switches not made in it yet stay, but in a newer one. settings_unread: it can't be
 // read (every switch goes).
 void read_settings(Table& t, const char* text, uint32_t n);
 void settings_unread(Table& t);
 bool settings_whole(const char* text, uint32_t n); // settings to go by: neither missing nor damaged
-// settings.json with every change in t made (each changed row's f_sent set as it writes it): the new text's bytes in
+// settings.json with every change in t made, a mod that the next boot deletes turned off (each changed row's f_sent set as it writes it): the new text's bytes in
 // out, or 0 and why. A missing or damaged one starts afresh.
 enum EditError : uint32_t { e_none = 0, e_newer, e_too_many, e_room };
 uint32_t edit_settings(Table& t, const char* text, uint32_t n, char* out, uint32_t room, uint32_t& why);
 void saved(Table& t); // the text edit_settings made is written
 // The changes not saved yet put back (additions: only the mods turned on).
 void put_back(Table& t, bool additions);
-// The switches not made in settings.json yet as text, "+halo,-dust" (on, off): how config.json and USB have them.
+// The switches not made in settings.json yet as text, "+halo,-dust" (on, off), and the files to delete: how config.json
+// has them. "!30badcafehalo": a digit (mark_on, m_was and m_failed), the file's print in 8 hex digits, the ID. The digit
+// says how the mod is once its mark is taken away, also after a cut when settings.json has it off already.
+// wire: that text as config.get says it (docs/protocol): "-halo,!+halo" for a mark, so that a computer that knows no mark
+// sees a mod that the next boot turns off, and turns it on if it adds it. Into out (switches_bytes); its bytes, no NUL.
 // switches: t's, into out; false: they don't fit, or an ID can't be in the text. A mod without a file has none (its
-// switch goes). switch_mods: the mods text names switched, any other as it is.
+// switch goes). switch_mods: the mods text names switched, any other as it is. own: config.json's text; else a
+// computer's, which marks none, and whose switch keeps a file that was to be deleted.
 static const uint32_t switches_bytes = 2048; // the text and its NUL
+static const uint32_t mark_on = 4;
+uint32_t wire(const char* text, uint32_t n, char* out);
 bool switches(Table& t, char* out);
-void switch_mods(Table& t, const char* text);
+void switch_mods(Table& t, const char* text, bool own);
 bool unsaved(const Table& t);
-uint32_t count_on(const Table& t); // the listed mods that are on
+// The marks on files that were replaced since taken away. Whether there was one.
+bool drop_marks(Table& t);
+void file_gone(Row& r); // its file was deleted: nothing of the mod waits any more
+uint32_t count(const Table& t); // the listed mods that the next boot leaves there
+uint32_t count_on(const Table& t); // those of them that are on
 // status-audio.json (role 0) or status-gui.json (1); n 0: none. status_end after both: what was on.
 void read_status(Table& t, uint32_t role, const char* text, uint32_t n);
 void status_end(Table& t);

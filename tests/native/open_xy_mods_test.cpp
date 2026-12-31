@@ -340,7 +340,7 @@ TEST_CASE("the switches not made yet, as text and back") {
     static char out[switches_bytes];
     const auto text = [&] { return switches(*m, out) ? std::string(out) : std::string("none fits"); };
     CHECK(text() == "");
-    switch_mods(*m, "-ape,+cow,+bat,-gone,+never,,x,+"); // bat is on; gone and never have no file
+    switch_mods(*m, "-ape,+cow,+bat,-gone,+never,,x,+", true); // bat is on; gone and never have no file
     CHECK((!on(m["ape"]) && on(m["cow"]) && on(m["bat"])));
     CHECK(text() == "-ape,+cow");
     m.settings(now); // read again: they stay
@@ -349,7 +349,7 @@ TEST_CASE("the switches not made yet, as text and back") {
     CHECK(text() == "+cow");
     turn(m["cow"], false);
     CHECK((text() == "" && !unsaved(*m)));
-    switch_mods(*m, "+ape");
+    switch_mods(*m, "+ape", true);
     m.settings(wrap("{}", ",\"schema_version\":2")); // damaged: starts afresh, the switch stays
     file(m, "a,b", package(manifest("a,b")));
     list_end(*m);
@@ -360,6 +360,84 @@ TEST_CASE("the switches not made yet, as text and back") {
     }
     put_back(*m, false);
     CHECK(text() == "");
+}
+
+TEST_CASE("the files to delete, as text and back, and what the settings then hold") {
+    Mods m;
+    for (const char* id : {"ape", "bat", "cow"}) file(m, id, package(manifest(id)));
+    list_end(*m);
+    const std::string now = wrap("{\"ape\": {\"enabled\" : true, \"x\":[1.50]}, \"bat\":{\"enabled\":true}}",
+                                 ",\"options\":{\"ape\": {\"a\":1.0}}");
+    m.settings(now);
+    static char out[switches_bytes];
+    const auto text = [&] { return switches(*m, out) ? std::string(out) : std::string("none fits"); };
+    const auto sent = [&] {
+        static char as[switches_bytes];
+        const std::string have = text();
+        return std::string(as, wire(have.data(), uint32_t(have.size()), as));
+    };
+    m["ape"].print = 0x0badcafe;
+    m["cow"].print = 0xffffffff;
+    turn(m["cow"], true); // a switch that waits
+    mark(m["ape"]);
+    mark(m["cow"]);
+    CHECK(text() == "!50badcafeape,!4ffffffffcow");
+    CHECK(sent() == "-ape,!+ape,-cow,!+cow");
+    m.settings(now); // read again: they stay
+    CHECK(text() == "!50badcafeape,!4ffffffffcow");
+    // settings.json: ape off, its options and everything else byte for byte; cow never turned on
+    std::string want = now;
+    want.replace(want.find(" : true"), 7, " : false");
+    CHECK(m.edit(now) == want);
+    saved(*m);
+    CHECK(!unsaved(*m));
+    m["ape"].mark |= m_failed;
+    CHECK(text() == "!70badcafeape,!4ffffffffcow"); // ape was on, and is again when it is kept
+    Mods n; // as the next start reads it, ape off by now
+    for (const char* id : {"ape", "bat", "cow"}) file(n, id, package(manifest(id)));
+    n.settings(want);
+    switch_mods(*n, "!70badcafeape,!4ffffffffcow,!4123bat,!40badcafgbat,!80badcafebat,!40badcafe,!40badcafenever",
+                true);
+    CHECK((n["ape"].marked == 0x0badcafe && n["cow"].marked == 0xffffffff && on(n["cow"]) && !gone(n["bat"])));
+    CHECK((on(n["ape"]) && !stays(n["ape"]) && n["ape"].mark == (m_was | m_failed) && !n["cow"].mark));
+    unmark(n["ape"]);
+    CHECK(edited(n["ape"]));
+    file_gone(m["ape"]);
+    CHECK(text() == "!4ffffffffcow");
+    // a computer turned it off meanwhile: off when it is kept
+    m["bat"].print = 1;
+    mark(m["bat"]);
+    m.settings(wrap("{\"bat\":{\"enabled\":false}}"));
+    CHECK(text() == "!000000001bat,!4ffffffffcow");
+    // a computer can mark none, and its switch keeps the file
+    switch_mods(*n, "!00badcafebat,-ape", false);
+    CHECK((!gone(n["ape"]) && !gone(n["bat"]) && gone(n["cow"])));
+    // a newer Open-XY's settings: nothing waits
+    n.settings("{\"schema\":\"open-xy.settings\",\"schema_version\":2,\"modules\":{}}");
+    CHECK(!gone(n["cow"]));
+}
+
+TEST_CASE("another file in a mod's place loses the mark") {
+    const uint8_t data[] = "XYMD some bytes";
+    const uint32_t print = print_of(7, 900, data, 15);
+    for (const uint32_t other : {print_of(8, 900, data, 15), print_of(7, 901, data, 15), print_of(7, 900, data, 14),
+                                 print_of(7, 900, data + 1, 14), print_of(900, 7, data, 15)})
+        CHECK(other != print);
+    CHECK((print && print_of(7, 900, data, 15) == print));
+    Mods m;
+    for (const char* id : {"ape", "bat", "cow"}) file(m, id, package(manifest(id)));
+    list_end(*m);
+    m["ape"].print = print;
+    mark(m["ape"]);
+    m["bat"].marked = print; // its file not looked at yet
+    CHECK(!drop_marks(*m));
+    m["ape"].print = print + 1;
+    CHECK(drop_marks(*m));
+    CHECK((!gone(m["ape"]) && gone(m["bat"])));
+    list_begin(*m); // cow is left
+    REQUIRE(list_file(*m, "cow.xymod", 9, 100));
+    list_end(*m);
+    CHECK(!gone(m["bat"]));
 }
 
 TEST_CASE("state.json after a test build: as it was, with the numbers of the mods it did not have") {
@@ -416,4 +494,27 @@ TEST_CASE("state.json after a test build: as it was, with the numbers of the mod
     CHECK(back(numbers("\"n\": \"\""), numbers(many)) == numbers(many + ", \"n\": \"\""));
     CHECK(back(numbers("\"n\": \"\", \"o\": \"\""), numbers(many)) == ""); // more mods than Open-XY reads
     CHECK(back(numbers(bat), numbers("\"m\": \"" + std::string(max_settings - 100, 'x') + "\"")) == "");
+}
+
+namespace {
+std::string about_of(const std::string& text, uint32_t room = about_bytes) {
+    std::string out(room + 1, '?');
+    about(text.data(), uint32_t(text.size()), &out[0], room);
+    CHECK(out[room] == '?');
+    return out.c_str();
+}
+}
+TEST_CASE("a description: what the font has, one space between words, never past its room") {
+    const auto of = [](const std::string& v) { return about_of(manifest("halo", ",\"description\":" + v)); };
+    CHECK(of("\"A warm pad.\"") == "A warm pad.");
+    CHECK(about_of(manifest("halo")) == "");
+    for (const char* none : {"\"\"", "\" \\n \"", "null", "7", "{\"a\":\"b\"}", "[\"b\"]"}) CHECK(of(none) == "");
+    CHECK(of("\"  Two\\n\\tlines \\u0041\\/\\\"b\\\"\\\\ \"") == "Two lines A/\"b\"\\");
+    CHECK(of("\"m\\u00b2 \xe2\x80\x93 caf\xc3\xa9 \\ud83d\\ude00 \x7f\xfe\xff\\u007f\\u0000end\"") == "m caf end");
+    CHECK(of("\"" + std::string(9000, 'x') + "\"") == std::string(about_bytes - 1, 'x'));
+    CHECK(about_of(manifest("halo", ",\"description\":\"abcdef\""), 4) == "abc");
+    // cut anywhere, or not a manifest: nothing
+    const std::string whole = manifest("halo", ",\"description\":\"a\\u0041b\"");
+    for (size_t n = 0; n != whole.size(); ++n) CHECK(about_of(whole.substr(0, n)) == "");
+    CHECK(about_of("{\"description\":\"x\"}") == "");
 }

@@ -249,7 +249,7 @@ void show(uint32_t screen, const char* status) {
 
 // ---- the end of a pass: the menu's state, logged as it changes; the pause ---------------------------------------------
 
-Shown home_row, changes, rows, home_content, settings_record, knob_stats, pack_page, mods_page;
+Shown home_row, changes, rows, home_content, settings_record, knob_stats, pack_page, mods_page, mods_about;
 void log_menu() {
     using xyf::menu::Screen;
     char now[512];
@@ -313,11 +313,15 @@ void log_menu() {
             snprintf(now, sizeof(now), "mods page: %u mods, %u on, settings %u, %s %u|%s|%s|%s|%s|%s|%s",
                      app.mods->files, ox::count_on(*app.mods), app.mods->settings, ox::filter_names[app.mods->filter],
                      app.mods->shown, r ? r->id : "", r ? r->name : "", r ? r->kind : "",
-                     !r         ? "" :
-                     ox::on(*r) ? "on" :
-                                  "off",
+                     !r           ? "" :
+                     ox::gone(*r) ? "delete" :
+                     ox::on(*r)   ? "on" :
+                                    "off",
                      bad ? bad : "", line);
         mods_page.log(now);
+        const char* const about = xyf::menu::selected_about(app);
+        snprintf(now, sizeof(now), "mods about: %s: %s", r ? r->id : "", about && *about ? about : "-");
+        mods_about.log(now);
     }
     // the Sound packs page (the list or a pack's page): reading (no rows yet), then its rows, the line, the budget
     const bool on_packs = app.screen == Screen::content;
