@@ -134,7 +134,10 @@ def mod_status(reasons):
     ).encode()
 
 
-def mods_example(lib, settings=None, held=False):
+HELD_CRASHES, HELD_MARKER, HELD_STARTS = 1, 2, 3  # open_xy::Held
+
+
+def mods_example(lib, settings=None, held=0):
     files = [(mod.encode(), mod_package(name, mod, kind)) for name, mod, kind in MODS]
     files[6] = (b'glass', files[6][1][:-4])  # cut short
     on = ['tide', 'paper', 'loose', 'bus', 'quiet']
@@ -311,6 +314,12 @@ def product_previews(lib, fb, out=None, small=None, touches=None):
     lib.flow_turn(1, 1)
     save('firmware-delete.png')
     with_shift('firmware-shift.png')
+    lib.flow_changes([(PACK, 1, b'Douglas Carr')], -1)
+    save('firmware-changes.png')
+    lib.flow_changes([], -1)
+    lib.flow_refusal(b'Not enough space: free 120 MiB more.')
+    save('firmware-no-space.png')
+    lib.flow_refusal(b'')
     line('firmware-install-again.png', install_again, alarm=True)
     lib.flow_startup(2)
     save('firmware-picked.png')
@@ -324,6 +333,9 @@ def product_previews(lib, fb, out=None, small=None, touches=None):
     lib.flow_base_marks(1 << 1, 1 << 1)  # the startup firmware marked: nothing to boot, on every page
     lib.flow_changes([(BASE_DELETE, 0, b'OP-XY 1.2.1')], -1)
     save('firmware-startup-marked.png')
+    lib.flow_turn(1, 1)
+    save('firmware-no-startup.png')
+    lib.flow_turn(1, -1)
     lib.flow_key(M1)
     save('home-startup-marked.png')
     lib.flow_key(M1)
@@ -418,14 +430,23 @@ def product_previews(lib, fb, out=None, small=None, touches=None):
     for name, more in (
         ('damaged', {'settings': b'{'}),
         ('newer', {'settings': mod_settings(['tide', 'grit'], version=2)}),
-        ('kept-off', {'held': True}),
+        ('paused', {'held': HELD_CRASHES}),
+        ('paused-starts', {'held': HELD_STARTS}),
+        ('paused-marker', {'held': HELD_MARKER}),
+        ('not-resumed', {'held': HELD_CRASHES}),
         ('not-saved', {}),
     ):
         mods_example(lib, **more)
         lib.flow_turn(2, -99)
-        lib.flow_mods_note(b"Can't save the change." if name == 'not-saved' else b'')
+        notes = {'not-saved': b"Can't save the change.", 'not-resumed': b"Can't resume: try again."}
+        lib.flow_mods_note(notes.get(name, b''))
         save(f'mods-{name}.png')
     lib.flow_mods_note(b'')
+    lib.flow_mods(mod_settings([]), [(b'tide', mod_package('Tide', 'tide', 'synth'))], b'', b'', held=HELD_CRASHES)
+    lib.flow_turn(1, 4)
+    save('mods-paused-no-drums.png')
+    with_shift('mods-paused-shift.png')
+    lib.flow_turn(1, -9)
     long = mod_package('Retrospective Capture Extended', 'long', 'extension', '10.20.30-beta.4', size=12_900_000)
     lib.flow_mods(b'', [(b'long', long)], b'', b'')
     about(lib, LONG_ABOUT)
@@ -434,7 +455,7 @@ def product_previews(lib, fb, out=None, small=None, touches=None):
     save('mods-long-boxed.png')
     lib.flow_mods_note(b'')
     lib.flow_key(M1)
-    for name, held in ('home-mods', False), ('home-mods-kept-off', True):
+    for name, held in ('home-mods', 0), ('home-mods-paused', HELD_CRASHES):
         mods_example(lib, held=held)
         save(f'{name}.png')
     # Review: every kind of row, one, more than fit, a refusal.
@@ -686,6 +707,8 @@ def product_previews(lib, fb, out=None, small=None, touches=None):
     # The full-screen states: starting the OS, a wait, the question, a fault no menu follows, B's crash, the screen saver.
     lib.ui_render_starting(fb, b'OP-XY 1.2.1')
     keep('starting.png')
+    lib.ui_render_starting(fb, b'OP-XY 1.2.6', b'Open-XY 0.0.9')
+    keep('starting-once.png')
     lib.ui_render_checking(fb, 52)
     keep('checking-storage.png')
     lib.ui_render_waiting(fb, 52)

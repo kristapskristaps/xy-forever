@@ -190,6 +190,7 @@ void present() {
     drawn = kind;
     if (kind == xyf::screen::saver) ++saver_frames;
     if (kind == xyf::screen::progress) log_bar_frame(xy_forever::mods_io::progress_now());
+    if (kind == xyf::screen::starting) xyf_sim::log("menu: starting screen: %s | %s", starting_what, starting_stays);
     if (kind == xyf::screen::menu) {
         menu_drawn();
         log_picks_frame();
@@ -306,7 +307,7 @@ void log_menu() {
             r ? ox::problem(*app.mods, app.mods->list[app.mods_selected], ox::unchanged(*app.mods), why) : 0;
         const char* line = app.mods_line              ? app.mods_line :
                            app.mods_note              ? app.mods_note :
-                           app.mods && app.mods->held ? ox::held_line :
+                           app.mods && app.mods->held ? ox::held_line(*app.mods) :
                                                         "";
         if (!app.mods) snprintf(now, sizeof(now), "mods page: reading");
         else

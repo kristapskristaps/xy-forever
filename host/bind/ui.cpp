@@ -131,7 +131,9 @@ void bind_screens(nb::module_ m) {
         crash::draw(Frame(fb), text, "Turn the OP-XY off and on.", &still);
     });
     // the full-screen states in the frame (key_ui draw_screen): starting, the question band, a message.
-    m.def("ui_render_starting", [](nb::handle fb, CStr what) { ui::draw_starting(Frame(fb), what); });
+    m.def(
+        "ui_render_starting", [](nb::handle fb, CStr what, CStr stays) { ui::draw_starting(Frame(fb), what, stays); },
+        nb::arg(), nb::arg(), nb::arg("stays") = "");
     m.def("ui_render_checking", [](nb::handle fb, unsigned step) { ui::draw_checking(Frame(fb), step); });
     m.def("ui_render_waiting", [](nb::handle fb, unsigned step) { ui::draw_waiting(Frame(fb), step, &bridge_chrome); });
     m.def("ui_render_ask", [](nb::handle fb) {
@@ -354,7 +356,7 @@ void bind_flow(nb::module_ m) {
     // the mods that are on, whether a turn waits for its save, and the line (why one can't be turned on).
     m.def(
         "flow_mods",
-        [](nb::bytes settings, nb::list files, nb::bytes audio, nb::bytes gui, bool held) {
+        [](nb::bytes settings, nb::list files, nb::bytes audio, nb::bytes gui, uint32_t held) {
             namespace ox = xyf::open_xy;
             static ox::Table table;
             ox::clear(table);
@@ -376,12 +378,12 @@ void bind_flow(nb::module_ m) {
             ox::read_status(table, 0, audio.c_str(), uint32_t(audio.size()));
             ox::read_status(table, 1, gui.c_str(), uint32_t(gui.size()));
             ox::status_end(table);
-            table.held = held;
+            table.held = uint8_t(held);
             ox::sort(table);
             flow_state.mods = &table;
             flow_state.mods_edited = false;
         },
-        nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg("held") = false);
+        nb::arg(), nb::arg(), nb::arg(), nb::arg(), nb::arg("held") = 0);
     // the filter chosen and the mods it lists, by ID
     m.def("flow_mods_list", [] {
         nb::list ids;
