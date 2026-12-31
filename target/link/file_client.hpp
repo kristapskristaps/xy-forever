@@ -111,7 +111,7 @@ Reply unmount_start();
 Reply serving_start(uint32_t& expected_ack); // command_item, asynchronously: no filesystem operation
 Reply unmount_poll();
 // the client leaves at most one request out for its owner (unmount_start, mkdir_start: busy while one is
-// left). Every other request collects it first (its claim waits, bounded, for the slot) and keeps its answer
+// left). Every other request collects it first (its claim waits up to that one's bound) and keeps its answer
 // for the owner, so neither the slot's reuse nor the next answer can take it. left_poll: the left request's
 // answer, kept or as unmount_poll (wait: awaited up to its bound); left_out: one is left.
 Reply left_poll(bool wait);
@@ -260,6 +260,7 @@ Reply create_blob(const char* path);
 Reply put_blob(const uint8_t* data, uint32_t count);
 Reply put_blob_start(const uint8_t* data, uint32_t count);
 Reply close_blob();
+bool blob_open(); // create's file is open: A refuses every request but its writes, its close, reads and op 9
 uint32_t open_write(const char* path, int& fd, volatile uint32_t& mounted);
 uint32_t make_folders(const char* path, volatile uint32_t& mounted); // open_write's mkdir -p alone (mounted)
 uint32_t write_more(int fd, const uint8_t* bytes, uint32_t size, uint32_t& written, volatile uint32_t& mounted);
