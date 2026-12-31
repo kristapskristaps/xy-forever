@@ -21,6 +21,13 @@
 // B's Mods page (menu/usb_menu_open_xy.cpp): the mods it read and the text it works on, above it; nothing on A.
 #define XYF_MODS_LIST_BEGIN 0x8ac20000u
 #define XYF_MODS_LIST_END 0x8ac40000u
+// B's second framebuffer (ui/key_ui_present.ipp), above it; nothing on A.
+#define XYF_SECOND_FRAME_BEGIN 0x8ac40000u
+#define XYF_SECOND_FRAME_END 0x8ac7c000u
+// The serial's bytes from the computer until B reads them (usb/mtp_usb.cpp; the USB interrupt writes them), with
+// nothing beside it; nothing on A.
+#define XYF_SERIAL_RING_BEGIN 0x8ac80000u
+#define XYF_SERIAL_RING_END 0x8ac82000u
 #define XYF_STACK_END 0x8ab8c000u
 // The stack watermark (file_boot, key_ui) paints from the module end, but no lower
 // than 32 KiB below the stack top (the stack and 16 KiB under it, about what earlier builds painted), so a large code window costs no time.

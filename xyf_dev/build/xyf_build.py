@@ -54,6 +54,8 @@ MODES = (
     'xyf-crash-trigger',
     # The measuring build: the product plus the frame log (FRAMES_MODE).
     'xyf-frames',
+    # The test of the display's refresh signal (SIGNAL_MODE).
+    'xyf-signal',
     # The uninstall rehearsal: the product whose uninstall skips the stock boot write (REHEARSAL_MODE).
     'xyf-uninstall-rehearsal',
 )
@@ -232,7 +234,11 @@ MTP_USB_TX_START_SPAN = (0x88A0C0B0, 0x80)
 # FRAMES_MODE is the product plus XYF_FRAME_LOG, installable (`mise run build-frames`, scripts/device/paces.py). The verifier
 # refuses the log in every other mode.
 FRAMES_MODE, FRAMES_DEFINES = 'xyf-frames', ('-DXYF_FRAME_LOG=1',)
-FRAMES_IN = (FRAMES_MODE,)
+# The test of the display's refresh signal (target/ui/key_ui_signal.ipp, docs/operating/paces.md): the measuring build plus
+# pictures sent in step with it (XYF_DISPLAY_SYNC) and the test itself. The only mode that reads the signal's pin.
+SIGNAL_MODE = 'xyf-signal'
+SIGNAL_DEFINES = (*FRAMES_DEFINES, '-DXYF_DISPLAY_SYNC=1', '-DXYF_SIGNAL_PROBE=1')
+FRAMES_IN = (FRAMES_MODE, SIGNAL_MODE)
 # The uninstall rehearsal (target/menu/usb_menu_uninstall.cpp un_flash), for iterating on the uninstall with no hands:
 # every step and screen of the uninstall but the stock boot write, then the tree removed and a restart into the menu,
 # where the first start runs (XY Forever stays in the boot partition). REHEARSAL_MODE is the product plus
@@ -581,6 +587,8 @@ JOB_REGION = (0x8B000000, 0x8B800000)  # B's job region (cold_layout.hpp); offli
 BLOB_TABLE = (0x8AC00000, 0x8AC08000)  # A's table of blobs (cold_layout.hpp)
 READ_BUFFER = (0x8AC10000, 0x8AC20000)  # B's read-ahead buffer (cold_layout.hpp)
 MODS_LIST = (0x8AC20000, 0x8AC40000)  # B's Mods page (cold_layout.hpp)
+SECOND_FRAME = (0x8AC40000, 0x8AC7C000)  # B's second framebuffer (cold_layout.hpp)
+SERIAL_RING = (0x8AC80000, 0x8AC82000)  # the serial's receive ring on B (cold_layout.hpp)
 FRAMEBUFFER = (0x8C000000, 0x8C03C000)  # B's display framebuffer
 # No stock code, data or allocation lies here: above the arena, below the job region; the 1.2.1
 # bootloader holds no address in it (no immediate, no data word; only 0x8a000000 in 0x8a..0x8c).
@@ -618,7 +626,8 @@ def check_memory_map():
         '{%#xu, XYF_STACK_END}' % MODULE in target_source('cold_policy.inc'),
         'Wide module + stack not protected from the OS',
     )
-    # B's job region, A's table of blobs, B's read-ahead buffer and its Mods page's memory, as the firmware's layout header states them, claimed by nothing else.
+    # B's job region, A's table of blobs, B's read-ahead buffer, its Mods page's memory, its
+    # second framebuffer and its serial's ring, as the firmware's layout header states them, claimed by nothing else.
     header = target_source('cold_layout.hpp')
 
     def declared(name):
@@ -632,8 +641,14 @@ def check_memory_map():
         'cold_layout.hpp stack end differs from the memory map',
     )
     require(declared('JOB_REGION') == JOB_REGION, 'cold_layout.hpp job region differs from the memory map')
-    placed = ((MODULE, WIDE_STACK_END), STAGE2_WINDOW, BLOB_TABLE, READ_BUFFER, MODS_LIST)
-    for name, own in (('BLOB_TABLE', BLOB_TABLE), ('READ_BUFFER', READ_BUFFER), ('MODS_LIST', MODS_LIST)):
+    placed = ((MODULE, WIDE_STACK_END), STAGE2_WINDOW, BLOB_TABLE, READ_BUFFER, MODS_LIST, SECOND_FRAME, SERIAL_RING)
+    for name, own in (
+        ('BLOB_TABLE', BLOB_TABLE),
+        ('READ_BUFFER', READ_BUFFER),
+        ('MODS_LIST', MODS_LIST),
+        ('SECOND_FRAME', SECOND_FRAME),
+        ('SERIAL_RING', SERIAL_RING),
+    ):
         require(
             declared(name) == own
             and FREE_GAP[0] <= own[0] < own[1] <= FREE_GAP[1]
@@ -659,6 +674,8 @@ def check_boot_reservations(boot):
             BLOB_TABLE,
             READ_BUFFER,
             MODS_LIST,
+            SECOND_FRAME,
+            SERIAL_RING,
             (0x8B000000, 0x8B800000),
             FILE_STAGING,
         ):
@@ -799,6 +816,7 @@ def verify(out, boot):
     # 188: the composite, its kick calls present.
     require(has('mtp_usb'), 'MTP USB driver missing')
     require(has('frame_log_mark') == (mode in FRAMES_IN), 'Frame log linked outside ' + ', '.join(FRAMES_IN))
+    require(has('signal_pass') == (mode == SIGNAL_MODE), 'Signal test linked outside ' + SIGNAL_MODE)
     require(
         has('uninstall_rehearsal') == (mode in REHEARSAL_IN),
         'Uninstall rehearsal linked outside ' + ', '.join(REHEARSAL_IN),
@@ -1023,7 +1041,7 @@ def start_jobs(out, compiler, tools, mode):
     commands = []
     flags = compile_core(out, compiler, tools, commands, ('ldr', 'memory'))
     if mode in FRAMES_IN:
-        flags = [*flags, *FRAMES_DEFINES]
+        flags = [*flags, *(SIGNAL_DEFINES if mode == SIGNAL_MODE else FRAMES_DEFINES)]
     if mode in REHEARSAL_IN:
         flags = [*flags, *REHEARSAL_DEFINES]
     return Jobs(out, compiler, tools, commands, flags, GC_MODULES)
@@ -1244,6 +1262,13 @@ def main():
         action='store_const',
         const=FRAMES_MODE,
         help='Measuring build: the product plus the frame log (xyf-host frames, scripts/device/paces.py); never the product',
+    )
+    modes.add_argument(
+        '--xyf-signal',
+        dest='mode',
+        action='store_const',
+        const=SIGNAL_MODE,
+        help="Device test: the measuring build plus the test of the display's refresh signal; never the product",
     )
     modes.add_argument(
         '--xyf-uninstall-rehearsal',

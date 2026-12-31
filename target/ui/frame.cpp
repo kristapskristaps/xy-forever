@@ -1,4 +1,6 @@
 #include "ui/frame.hpp"
+#include "platform/hw.hpp"
+#include "ui/motion.hpp"
 // What the menu's pages are drawn with (frame.hpp), in device pixels.
 namespace xyf { namespace ui {
 namespace {
@@ -216,8 +218,17 @@ void middle(uint16_t* fb, int x, int y, const char* s, Face face, Color fg, Colo
 }
 }
 
+namespace {
+// The picture on the page drawn last (picture_wrong: none, or one that stays as it is) and its top.
+Picture moving XYF_DATA = picture_wrong;
+int moving_top XYF_DATA = 0;
+// Where the USB and the MTP mark are on it (x 0: not there).
+int host_x[2] XYF_DATA = {}, host_y XYF_DATA = 0;
+}
 void page_start(uint16_t* fb) {
     clear(fb, black);
+    host_x[0] = host_x[1] = 0;
+    moving = picture_wrong;
 #if !defined(__bfin__)
     drawn_count = 0;
 #endif
@@ -243,6 +254,8 @@ void outline(uint16_t* fb, int x, int y, int w, int h, Color c, int r) {
     if (r == 3) round(fb, x + 1, y + 1, w - 2, h - 2, black, 2);
     else fill(fb, x + 1, y + 1, w - 2, h - 2, black);
 }
+
+Color mixed(Color bg, Color fg, uint32_t w) { return blend_at(bg, fg, w); }
 
 void shape(uint16_t* fb, Shape s, int x, int y, Color c) {
     const uint16_t* const t = shape_table[s];
@@ -285,14 +298,30 @@ void battery_mark(uint16_t* fb, int x, int y, uint32_t mark) {
     for (const auto& at : around) draw_bolt(fb, x + at[0], y + at[1], black);
     draw_bolt(fb, x + 9, y + 2, tone::fg);
 }
+}
+gfx::Span host_marks(uint16_t* fb, bool usb_hollow, bool mtp_hollow) {
+    gfx::Span span = gfx::nothing;
+    for (int i = 0; i != 2; ++i) {
+        const int x = host_x[i];
+        if (!x) continue;
+        fill(fb, x, host_y, mark_w, mark_h, black); // (its soft corners)
+        chip(fb, x, host_y, mark_w, i ? "MTP" : "USB", tone::chip, i ? mtp_hollow : usb_hollow);
+        span.from = x; // (the MTP mark stands left of the other)
+        if (span.to < x) span.to = x + mark_w - 1;
+    }
+    return span;
+}
+namespace {
 // The marks, centred at y, from the right: the battery, USB, MTP, SHIFT. Returns the right end of what stands left of
 // them.
 int marks(uint16_t* fb, int y, const Chrome* c, bool shift) {
     int x = 480;
     y -= mark_h / 2;
     if (c && c->battery) battery_mark(fb, x = 448, y, c->battery);
-    if (c && c->usb) chip(fb, x -= mark_w + mark_gap, y, mark_w, "USB", tone::chip, c->hollow);
-    if (c && c->mtp) chip(fb, x -= mark_w + mark_gap, y, mark_w, "MTP", tone::chip, c->mtp_hollow);
+    host_y = y;
+    if (c && c->usb) host_x[0] = x -= mark_w + mark_gap;
+    if (c && c->mtp) host_x[1] = x -= mark_w + mark_gap;
+    if (c) host_marks(fb, c->hollow, c->mtp_hollow);
     if (shift) chip(fb, x -= shift_w + mark_gap, y, shift_w, "shift", tone::fg, false);
     return x - 5;
 }
@@ -356,18 +385,34 @@ void notice(uint16_t* fb, const char* text, Says kind) {
 #endif
 }
 
-void hold_bar(uint16_t* fb, const char* text, uint32_t done, uint32_t steps) {
-    outline(fb, 2, 169, 476, 22, tone::red);
-    font::draw(fb, 12, 186, text, font::body, tone::fg);
-    int w = int(scale(472, done, steps));
-    if (w < 6) w = 6;
-    for (int x = 4; x != 4 + w; ++x) // filled: red, the text on it black
-        for (int y = 171; y != 189; ++y) {
-            uint16_t& p = fb[(width - 1 - x) * column_stride + y];
-            const uint32_t a = (p >> 5 & 63u) * 273u >> 6; // the text's coverage, of 256
-            p = 0;
-            over(fb, x, y, tone::red, a > 256u ? 0u : 256u - a);
+gfx::Span hold_bar(uint16_t* fb, const char* text, uint32_t held, uint32_t total, Hold& h) {
+    uint32_t w = scale(472 * 16, held, total); // in 1/16 px
+    if (w < 6 * 16) w = 6 * 16;
+    const uint32_t full = w >> 4, part = w & 15u;
+    gfx::Span span = {4 + int(h.full), 4 + int(full), {0, 0}};
+    if (!h.on || full < h.full) {
+        fill(fb, 2, 169, 476, 22, black); // (its last picture)
+        outline(fb, 2, 169, 476, 22, tone::red);
+        font::draw(fb, 12, 186, text, font::body, tone::fg);
+        h.on = 1;
+        h.full = h.part = 0;
+        span = gfx::whole;
+    }
+    for (uint32_t x = h.full; x <= full && x != 472;
+         ++x) { // red, the text on it black; the last column as far as it is
+        uint16_t* const column = fb + (width - 5 - int(x)) * column_stride + 171;
+        for (int y = 0; y != 18; ++y) {
+            if (h.part && x == h.full) column[y] = h.under[y];
+            const Color now = column[y];
+            const uint32_t a = (now >> 5 & 63u) * 273u >> 6; // the text's coverage, of 256
+            const Color red = blend_at(black, tone::red, a > 256u ? 0u : 256u - a);
+            if (x == full) h.under[y] = now;
+            column[y] = x == full ? blend_at(now, red, part << 4) : red;
         }
+    }
+    h.full = uint16_t(full);
+    h.part = uint16_t(part);
+    return span;
 }
 
 // ---- the pages that only say something --------------------------------------------------------------------------------
@@ -377,52 +422,9 @@ void dot(uint16_t* fb, int x, int y, Color c) {
     fill(fb, x + 1, y + dot_px - 1, dot_px - 2, 1, c);
 }
 
+#include "dots.ipp"
+
 namespace {
-const int across = 59, down = 11;
-// The brightness of the dot at x, y (0..63).
-uint32_t usb_dot(int x, int y, uint32_t step) { // a computer, its cable, the OP-XY
-    const int a = x < 13 ? 13 - x : x - 13, b = x < 44 ? 44 - x : x - 44;
-    if (a <= 6 && y >= 1 && y <= 7) { // its screen
-        const bool side = a == 6, edge = y == 1 || y == 7;
-        return side != edge ? 47u : 0u;
-    }
-    if (y == 9 && a <= 8) return 47;
-    if (b <= 9 && y >= 2 && y <= 8) {
-        const bool side = b == 9, edge = y == 2 || y == 8;
-        if (side || edge) return side != edge ? 47u : 0u;
-        const bool odd = x & 1;
-        return (y == 4 && ((x > 36 && x < 42) || (x > 44 && !odd))) || (y == 6 && !odd) ? 28u : 0u;
-    }
-    if (y != 5 || x <= 20 || x >= 34) return 0;
-    return (step == no_step ? (x & 1) != 0 : uint32_t(x - 21) == step) ? 63u : 19u;
-}
-void picture(uint16_t* fb, Picture p, int top, uint32_t step) {
-    const uint32_t steps = p == picture_usb ? 13u : uint32_t(across);
-    while (step != no_step && step >= steps) step -= steps; // (no division: B links no libgcc)
-    for (int y = 0; y != down; ++y)
-        for (int x = 0; x != across; ++x) {
-            const int u = x < 29 ? 29 - x : x - 29, v = y < 5 ? 5 - y : y - 5;
-            const uint32_t rest = picture_rest[u] & 63u;
-            Color c = tone::fg;
-            uint32_t a = 0;
-            if (p == picture_usb) a = usb_dot(x, y, step);
-            else if (p == picture_wait) a = y == 5 ? (uint32_t(x) == step ? 63u : 19u) : 0u;
-            else if (p == picture_same) a = v == 2 && u <= 6 ? 63u : 0u;
-            else if (p == picture_wrong && u <= 5 && v <= 4) {
-                const bool edge = (u == 5) != (v == 4), sign = !u && y > 2 && y < 8 && y != 6;
-                a = edge || sign ? 63u : 0u;
-                if (a) c = tone::red;
-            } else {
-                const uint32_t k = p == picture_wrong ? uint32_t(picture_firmware) : uint32_t(p);
-                a = picture_dots[(k * 6 + uint32_t(v)) * 30 + uint32_t(u)] & 63u;
-                if (p == picture_wrong) a = a * 39u >> 6;
-            }
-            if (a < rest) a = rest;
-            const Color shade = blend_at(black, c, a * 65u >> 4); // of 256: 63 is 255
-            fill(fb, 7 + x * 8, top + y * 8, 2, 4, shade);
-            fill(fb, 6 + x * 8, top + 1 + y * 8, 4, 2, shade);
-        }
-}
 // What to do, then the address: centred together.
 void pair(uint16_t* fb, int y, const char* says, const char* site) {
     const int w = font::width(says, font::small) + 6, x = (frame_w - w - font::width(site, font::body)) >> 1;
@@ -432,15 +434,14 @@ void pair(uint16_t* fb, int y, const char* says, const char* site) {
 }
 
 void empty_page(uint16_t* fb, Picture p, const char* title, const char* says, const char* site, bool boxed) {
-    picture(fb, p, boxed ? 33 : 42, no_step);
+    picture(fb, p, boxed ? 33 : picture_top);
     font::middle(fb, 240, boxed ? 141 : 153, title, font::body, tone::fg);
     if (says) pair(fb, boxed ? 163 : 177, says, site);
 }
 
-void message(uint16_t* fb, Picture p, const char* title, const char* why, const char* next, const char* site,
-             uint32_t step) {
+void message(uint16_t* fb, Picture p, const char* title, const char* why, const char* next, const char* site) {
     const bool more = next && *next;
-    picture(fb, p, more ? 34 : 42, step);
+    picture(fb, p, more ? 34 : picture_top);
     font::middle(fb, 240, more ? 143 : 153, title, font::body, tone::fg, black, 464);
     font::middle(fb, 240, more ? 163 : 174, why, font::small, tone::grey, black, 464);
     if (site) pair(fb, 185, next, site);
@@ -478,16 +479,16 @@ void draw_crash(uint16_t* fb, const char* title, const char* line, const char* c
                    font::width(codes[i], font::body) <= 462 ? font::body : font::small, tone::grey, black, 462);
 }
 
-void draw_checking(uint16_t* fb, uint32_t step) {
+void draw_checking(uint16_t* fb) {
     page_start(fb);
     head(fb, "XY Forever", 0, false, 0, false);
-    message(fb, picture_wait, "checking storage", checking_line, 0, 0, step);
+    message(fb, picture_wait, "checking storage", checking_line);
 }
 
-void draw_waiting(uint16_t* fb, uint32_t step, const Chrome* chrome) {
+void draw_waiting(uint16_t* fb, const Chrome* chrome) {
     page_start(fb);
     head(fb, setup_title, 0, false, chrome, false);
-    message(fb, picture_usb, "almost there", waiting_line, 0, 0, step);
+    message(fb, picture_usb, "almost there", waiting_line);
     label(fb, 3, waiting_skip);
 }
 

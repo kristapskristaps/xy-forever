@@ -102,17 +102,31 @@ class KeyUiTest(unittest.TestCase):
         self.assertEqual((out['presents'], out['smc_dma_active_entry'], out['frame_flag_entry']), (7, 1, 1))
         self.assertEqual((out['dma_not_idle'], out['stale_busy_cleared']), (0, 1))
 
+    def test_a_key_poll_lets_only_the_next_ones_keys_answer_the_question(self):
+        """A poll brings the presses made since the one before: the question's time is looked at before it, and the keys
+        count only after it (records/settings.hpp Gate, tests/native/settings_test.cpp)."""
+        text = unit_text(ROOT / 'target/ui/key_ui.cpp')
+        body = text[text.index('void read_keys() {') :]
+        body = body[: body.index('\n}\n')]
+        order = [body.index(s) for s in ('question_settled(dma_runs())', 'poll_keys();', 'question_asks();')]
+        self.assertEqual(order, sorted(order))
+        self.assertEqual(body.count('question_asks('), 1)
+
     def test_present_uses_stock_display_path_without_waiting_for_its_dma(self):
-        text = unit_text(ROOT / 'target/ui/key_ui.cpp')  # present() is in its part key_ui_display.ipp
-        body = text[text.index('void present() {') : text.index('\n}\n', text.index('void present() {'))]
-        order = [
-            body.index(s) for s in ('dma_idle(', 'wait_dma();', 'draw_screen(', 'flush_framebuffer(', 'transfer(0);')
-        ]
-        self.assertEqual(order, sorted(order))  # as stock 88a1de7c: wait 889eed4c, draw, transfer 889efa6a
+        text = unit_text(ROOT / 'target/ui/key_ui.cpp')  # present() is in its part key_ui_present.ipp
+        body = text[text.index('void present(Picture picture) {') :]
+        body = body[: body.index('\n}\n')]
+        order = [body.index(s) for s in ('draw_screen(', 'flush_columns(to', 'wait_dma();', 'transfer(to);')]
+        self.assertEqual(order, sorted(order))  # as stock 88a1de7c, the draw first: wait 889eed4c, transfer 889efa6a
+        self.assertIn('0x889efa6au)(buffers[i], 0);', text)  # (0: it returns once its DMA started)
         # The frame's DMA runs on after present; B's reset waits for it, the menu's end too
         disarm = text[text.index('void crash_disarm() {') : text.index('\n}\n', text.index('void crash_disarm() {'))]
         self.assertLess(disarm.index('dma_idle('), disarm.index('wait_dma();'))
         self.assertIn('if (dma_idle(200)) wait_dma();', text)
+        # A USB screenshot and an OS get the picture on the display (tests/native/present_test.cpp: the hand-over)
+        self.assertIn('uint32_t frame_shown() { return buffers[shown]; }', text)
+        screen = (ROOT / 'target/menu/usb_menu_files.cpp').read_text()
+        self.assertIn('const U32 fb = key_ui::frame_shown();', screen)
         for console in ('889eeab2', '889eea28'):  # never the stock text console
             self.assertNotIn(console, text)
             self.assertNotIn(console, KEY_UI_CALLS)

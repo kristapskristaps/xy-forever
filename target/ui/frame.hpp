@@ -12,7 +12,7 @@ namespace xyf { namespace ui {
 namespace tone {
 static const gfx::Color fg = 0xf79e, grey = 0x9cf3, dim = 0x5aeb, line = 0x39e8, fill = 0x4228, amber = 0xfda6,
                         red = 0xfb0c, chip = 0xb596, info = 0x73ae, unlit = 0x2945,
-                        dim_amber = 0x8ac2; // the progress screen's blinking dot, its other phase
+                        dim_amber = 0x8ac2; // the progress screen's pulsing dot at its darkest
 }
 namespace font {
 enum Face : uint32_t { body = 0, small = 1, tiny = 2 };   // 18, 13 and 11 px
@@ -45,6 +45,8 @@ void page_start(uint16_t* fb);
 // A box w x h px with round corners (r 2 or 3) over what is there; outline: its edge only, black inside.
 void round(uint16_t* fb, int x, int y, int w, int h, gfx::Color c, int r = 3);
 void outline(uint16_t* fb, int x, int y, int w, int h, gfx::Color c, int r = 3);
+// fg over bg at w of 256.
+gfx::Color mixed(gfx::Color bg, gfx::Color fg, uint32_t w);
 // The small shapes (shapes.ipp, in its order), blended over what is there.
 enum Shape : uint32_t {
     shape_logo = 0, // 50 x 28: Home's
@@ -74,41 +76,54 @@ void label(uint16_t* fb, uint32_t i, const char* text, gfx::Color c = tone::fg, 
 // The status box above the labels (y 169 to 190). Its page shows nothing else there.
 enum Says : uint32_t { says_wrong = 0, says_info, says_busy };
 void notice(uint16_t* fb, const char* text, Says kind);
-// The pictures in dots; wrong: the chip in red with a "!"; usb: a computer and the OP-XY; wait: one dot that moves
-// along the middle; same: an equals sign.
+// The pictures in dots. Those before picture_wrong move (light). usb: a computer and the OP-XY, a click that connects
+// them; ask: the same, the computer knocks; wait: a heartbeat; wrong: the chip in red with a "!"; same: an equals sign.
 enum Picture : uint32_t {
     picture_packs = 0,
     picture_mods,
     picture_firmware,
-    picture_wrong,
     picture_usb,
+    picture_ask,
     picture_wait,
+    picture_wrong,
     picture_same
 };
 // An empty page: the picture, what is missing, and where it comes from (says, then the address; 0: nowhere). boxed: the status box
 // shows.
 void empty_page(uint16_t* fb, Picture p, const char* title, const char* says, const char* site, bool boxed);
-// A message: the picture, what is so, why, and what to do next (0: nothing), an address after it (0: none). step: the
-// moving dot's place, or no_step.
-static const uint32_t no_step = ~0u;
-void message(uint16_t* fb, Picture p, const char* title, const char* why, const char* next = 0, const char* site = 0,
-             uint32_t step = no_step);
+// A message: the picture, what is so, why, and what to do next (0: nothing), an address after it (0: none).
+void message(uint16_t* fb, Picture p, const char* title, const char* why, const char* next = 0, const char* site = 0);
+// The rule for every picture made of dots: a dot never leaves the grid nor changes its shape. What moves is the light:
+// dots fade in and out where they are.
+// Whether the page drawn last (page_start) has a picture that moves. light: that picture at ms on fb, which holds the page:
+// only the dots whose shade differs from fb's are drawn; the columns they are in. A new picture: its function and its
+// loop, in frame.cpp's list.
+bool moves();
+gfx::Span light(uint16_t* fb, uint32_t ms);
+// Whether two buffers that hold the page show that picture in the same light.
+bool same_light(const uint16_t* a, const uint16_t* b);
+// The USB and MTP marks of that page again, filled or hollow (they blink while a computer works); their columns.
+gfx::Span host_marks(uint16_t* fb, bool usb_hollow, bool mtp_hollow);
 static const char website[] = "xy-forever.trappar.com", mods_website[] = "open-xy.com";
-// The Uninstall page's m2 held: a red box in the status box's place that fills (done of steps).
-void hold_bar(uint16_t* fb, const char* text, uint32_t done, uint32_t steps);
+// A key held (the Uninstall page's m2): a red box in the status box's place that fills with the time, held ms of total.
+// h: what fb holds of it (on 0: nothing); only the columns that filled since are drawn: the ones it returns.
+struct Hold {
+    uint16_t on, full, part;  // full: columns filled; part: how much of the next one is, of 16
+    uint16_t under[18];       // that column without it
+};
+gfx::Span hold_bar(uint16_t* fb, const char* text, uint32_t held, uint32_t total, Hold& h);
 // A message as a page of its own: its title in the top bar, back and yes: m1's and m4's labels (0: none).
 void draw_message(uint16_t* fb, const char* heading, Picture p, const char* title, const char* why, const char* next,
                   const Chrome* chrome, const char* back, const char* yes = 0);
 // B's crash screen: the title, the line (what to do), then `count` (at most 5) codes in grey, one a row.
 void draw_crash(uint16_t* fb, const char* title, const char* line, const char* const* codes, uint32_t count,
                 const Chrome* chrome);
-// a start's long storage check, whose length nobody knows: a dot that moves on with each step.
-void draw_checking(uint16_t* fb, uint32_t step);
+// a start's long storage check, whose length nobody knows: a light that moves on (light, picture_wait).
+void draw_checking(uint16_t* fb);
 static const char checking_line[] = "This can take a moment after a power cut or file transfer.";
-// a first start whose install page has not connected yet: what to do, the same moving dot (a step every waiting_ms, a
-// power of two), m4's way on without a computer. The page's button has that name (web/src/pages/install.tsx CONNECT).
-void draw_waiting(uint16_t* fb, uint32_t step, const Chrome* chrome);
-static const uint32_t waiting_ms = 256;
+// a first start whose install page has not connected yet: what to do, a moving light (light, picture_usb), m4's way on
+// without a computer. The page's button has that name (web/src/pages/install.tsx CONNECT).
+void draw_waiting(uint16_t* fb, const Chrome* chrome);
 static const char setup_title[] = "setting up XY Forever";
 static const char waiting_line[] = "Go back to the install page and click Connect.", waiting_skip[] = "skip connecting";
 // the screen B leaves for the OS: the logo, "starting <what>" centred under it.

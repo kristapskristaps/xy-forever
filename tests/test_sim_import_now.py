@@ -20,7 +20,7 @@ from xyf_dev import sim
 from xyf_dev.host import xyf_host
 
 
-@pytest.mark.sim
+@pytest.mark.gate
 @unittest.skipIf(packs.UNAVAILABLE, packs.UNAVAILABLE)
 class ImportNow(held.Held):
     until, report, key = (getattr(resume.ImportStopResume, name) for name in ('until', 'report', 'key'))
@@ -542,6 +542,7 @@ class ImportNow(held.Held):
         lit = [int(line.split('dots=')[1].split()[0]) for line in self.lines('bar shown: step=1 ')]
         self.assertTrue(any(0 < dots < 200 for dots in lit), lit)  # they follow the factory files' count
         self.assertEqual(max(lit), 200)
+        self.assertTrue(self.lines('progress: the dot moves'))  # at its own pace, by the clock it is drawn by
         self.assertEqual(self.listing.read_bytes(), adopt.official_list(self.files))
         for path, data in self.files.items():
             self.assertTrue((self.root / 'content' / path).samefile(self.blob(data)), path)
