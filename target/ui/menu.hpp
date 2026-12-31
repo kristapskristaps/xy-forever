@@ -7,6 +7,9 @@
 #include "records/settings.hpp"
 // XY Forever menu logic (processor b): a pure state machine. Keys in, an
 // action out, and a model the UI pages draw. No stock calls, no I/O.
+namespace xyf { namespace ui {
+struct Band; // frame.hpp
+}}
 namespace xyf { namespace menu {
 // Key enum indices from the stock bootloader table (KLeft/KRight are the physical "-" / "+" keys). The turns come as
 // turn_key().
@@ -54,7 +57,8 @@ enum class Action : uint32_t {
     mark_base, // m2 on a Firmware row: mark or unmark deletion. base_note explains a refusal.
     apply_stay, // SHIFT + m4 while m4 would change something first (applies): apply's plan, then the menu
     boot_once, // m4 on a firmware that isn't the startup one (State::once): apply's plan, then that firmware, one time
-    boot_applied // the caller's own: a boot once whose plan is done
+    boot_applied, // the caller's own: a boot once whose plan is done
+    tutorial // Settings' row: the caller starts it (tutorial.hpp)
 };
 // An action that applies what waits, or boots.
 inline bool boots(Action a) {
@@ -196,6 +200,9 @@ struct State {
     char base_id[sizeof(catalog::Item::id)];
     const char* base_note;
     char once[sizeof(catalog::Item::id)]; // boot_once's firmware
+    // a practice page's (tutorial.hpp): the light band in the status box's place, which lights the label it asks for and dims
+    // the others. 0 on the real pages.
+    const ui::Band* band;
 };
 // Holding + or - moves through lists.
 // A row's flags (pack_flags): on (saved on for the current base; a pack installed without our records too, until

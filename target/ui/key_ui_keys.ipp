@@ -51,12 +51,35 @@ volatile uint32_t last_key_ms XYF_DATA = 0;
 // the action it returns.
 xyf::menu::State app XYF_DATA = {};
 volatile uint32_t app_action XYF_DATA = 0;
-uint32_t boot_waits XYF_DATA = 0; // a boot's action waiting for a save to be written
+// The tutorial over the menu's pages (tutorial.hpp). While it shows, app gets no key: whatever is pressed ends in lesson.
+static_assert(sizeof(xyf::tutorial::Practice) <= XYF_TUTORIAL_END - XYF_TUTORIAL_BEGIN, "the practice tables' room");
+xyf::tutorial::State lesson XYF_DATA = {};
+bool lesson_shown() { return xyf::tutorial::shown(lesson); }
+bool lesson_moves() { return xyf::tutorial::moves(lesson); }
+// Home after the tutorial, however that ended: a press that boots counts only once Home was on the display for a while, as an
+// answer to the USB question does (settings.hpp Gate; menu_drawn, read_keys). "done" is the same key.
+xyf::settings::Gate home_gate XYF_DATA = {xyf::settings::idle, 0};
+bool home_waits() { return home_gate.state >= xyf::settings::unseen; }
+void lesson_changed() {
+    if (!lesson_shown()) xyf::settings::gate_open(home_gate);
+    dirty = 1;
+    XYF_SIM_LOG("tutorial: page %u step %u", lesson.page, lesson.step + 1);
+}
 // m4 starts the firmware the menu last showed when it is pressed, or nothing: the startup firmware the last frame of Home,
 // Firmware or Review showed, and the one it was at the last m4 (id hashes, 0 none). action_step compares, right before the start.
 uint32_t firmware_drawn XYF_DATA = 0, firmware_asked XYF_DATA = 0;
+void lesson_start(bool offered) {
+    lesson.practice = XYF_PTR(xyf::tutorial::Practice*, XYF_TUTORIAL_BEGIN);
+    if (offered) xyf::tutorial::show_offer(lesson);
+    else xyf::tutorial::begin(lesson);
+    app.screen = xyf::menu::Screen::main; // what shows once it is over
+    firmware_drawn = 0; // m4 starts nothing until Home shows a firmware again
+    lesson_changed();
+}
+uint32_t boot_waits XYF_DATA = 0; // a boot's action waiting for a save to be written
 void menu_drawn() { // each menu frame (present)
     using xyf::menu::Screen;
+    xyf::settings::gate_sent(home_gate, xyf::clock::ms());
     if (app.screen == Screen::main || app.screen == Screen::firmware || app.screen == Screen::changes)
         firmware_drawn = app.firmware ? xyf::state_write::id_hash(app.firmware->id) : 0u;
 }
@@ -116,6 +139,7 @@ xyf::screen::Facts screen_facts() {
     f.checking = measured == 2;
     f.converging = xy_forever::mods_io::converging();
     f.progress = xy_forever::mods_io::progress_shown();
+    f.tutorial = lesson_shown();
     return f;
 }
 // the storage check's screen (screen 5): how long it has shown (ms, from 1; 0: not shown)
@@ -153,6 +177,7 @@ void dispatch(uint32_t key, uint32_t pressed);
 volatile uint32_t key_injected XYF_DATA = 0;
 // m2's hold on the Uninstall page ends with nothing done: something else has the keys, so its release would be missed.
 void end_hold() {
+    if (xyf::tutorial::end_hold(lesson)) dirty = 1;
     if (!app.hold) return;
     app.hold = false;
     dirty = 1;
@@ -206,6 +231,8 @@ void dispatch_key(uint32_t key, uint32_t pressed) {
 #else
 void dispatch(uint32_t key, uint32_t pressed) {
 #endif
+    // The question over the page: a turn of a knob and a held key's repeat end here (on_key took the keys).
+    if (xy_forever::usb_menu::confirm_key(key, 0, true)) return end_hold();
     if (xy_forever::usb_menu::uninstall_key(key, pressed != 0)) return end_hold();
     if (xy_forever::mods_io::page_waits()) { // the waiting screen: m4 alone acts
         end_hold();
@@ -226,8 +253,13 @@ void dispatch(uint32_t key, uint32_t pressed) {
         }
         return;
     }
+    if (lesson_shown()) { // practice: nothing past here sees the key
+        if (xyf::tutorial::key(lesson, key, pressed != 0, ms_since(result.start_cycles))) lesson_changed();
+        return;
+    }
     const xyf::menu::Action action = xyf::menu::key(app, key, pressed != 0);
     XYF_SIM_ONLY(log_key(action));
+    if (home_waits() && xyf::menu::boots(action)) return; // too early: dropped
     // m4 on Home while a boot waits for a save: that one still goes, whatever firmware it is for. Not once the startup
     // firmware is another than at its m4, which takes it back: then this m4 is a new one.
     using xyf::menu::Action;
@@ -271,11 +303,14 @@ volatile uint32_t key_polling XYF_DATA = 0;
 uint32_t keys_at XYF_DATA = 0;
 void read_keys() {
     namespace U = xy_forever::usb_menu;
-    const bool settled = U::question_waits() && U::question_settled(dma_runs());
+    const bool question = U::question_waits(), home = home_waits(), runs = (question || home) && dma_runs(),
+               settled = question && U::question_settled(runs),
+               open = home && xyf::settings::gate_settled(home_gate, runs, xyf::clock::ms());
     key_polling = 1;
     poll_keys();
     key_polling = 0;
     if (settled) U::question_asks();
+    if (open) xyf::settings::gate_ask(home_gate);
     keys_at = cycles_div1024();
     ++result.polls;
 #if defined(XYF_FRAME_LOG)

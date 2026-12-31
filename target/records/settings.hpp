@@ -109,7 +109,7 @@ static inline uint32_t format(char* out, uint32_t capacity, const Record& r) {
 // or at once when the page is left (usb_menu settings_view: the config job, so settings.json always holds a whole
 // record). A power cut before that loses only that change.
 // settings.set (usb_menu_settings.cpp) takes the same path as a knob (usb_menu settings_set).
-// The page's rows: the settings (their value: setting_value in menu State), then the pages About and Uninstall.
+// The page's rows: the settings (their value: setting_value in menu State), then the tutorial and the pages About and Uninstall.
 enum Row : uint32_t {
     row_power_on = 0,
     row_usb,
@@ -117,12 +117,14 @@ enum Row : uint32_t {
     row_saver,
     row_workspaces,
     rows,
-    row_about = rows,
+    row_tutorial = rows,
+    row_about,
     row_uninstall,
     page_rows
 };
-static const char* const row_names[page_rows] = {"menu at power-on", "USB mode", "ask before control", "screen saver",
-                                                 "workspaces",       "about",    "uninstall"};
+static const char* const row_names[page_rows] = {
+    "menu at power-on", "USB mode", "ask before control", "screen saver", "workspaces",
+    "tutorial",         "about",    "uninstall"};
 // A setting's values in value order (PowerOn; Usb; confirm 0 off, 1 on; Saver; workspaces 0 off, 1 on), and the line
 // on what each does.
 static const char* const power_on_options[] = {"play held", "always"};
@@ -134,7 +136,7 @@ static const char* const* const options[rows] = {power_on_options, usb_options, 
                                                  workspaces_options};
 XYF_SHARED_CONST uint8_t option_counts[rows] = {2, usb_modes, 2, saver_modes, 2};
 static const char* const effects[rows][saver_modes] = {
-    {"Hold PLAY at power-on to open this menu.", "This menu opens at every power-on."},
+    {"Hold PLAY at power-on to open XY Forever.", "XY Forever opens at every power-on."},
     {"A computer can copy files and take control.", "A computer can only copy files.",
      "A computer can only take control."},
     {"A computer takes control without asking.", "A computer takes control only if you allow it."},
@@ -172,11 +174,11 @@ XYF_SHARED_CONST char note_link[] = "Settings not saved: storage doesn't answer.
 static const uint32_t key_m1 = 6, key_m4 = 9;           // menu.hpp Key (key_track1, key_track1 + 3)
 // the question's texts: only what the answer needs (Settings turns the question off)
 XYF_SHARED_CONST char ask_title[] = "Let this computer control your OP-XY?",
-                      ask_line[] = "It can change everything in this menu until you unplug it.", ask_no[] = "refuse",
+                      ask_line[] = "It can change everything in XY Forever until you unplug it.", ask_no[] = "refuse",
                       ask_yes[] = "allow";
 // A key event carries no time: the poll that brings a press only says that it was made since the poll before. So a press
 // answers only when the poll before it already came gate_ms after the question's picture was whole on the display. The
-// ones before are dropped.
+// ones before are dropped. (Home after the tutorial has a Gate of its own: key_ui_keys.ipp home_gate.)
 // unseen: no picture of it was sent; sending: the first is on its way; settling: it is on the display, since when.
 enum Answer : uint32_t { pending = 0, yes = 1, no = 2, idle = 4, unseen = 5, sending = 6, settling = 7 };
 static const uint32_t gate_ms = 400;

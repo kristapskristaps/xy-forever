@@ -442,6 +442,7 @@ def screen_texts():
     """The string literals of the firmware's screens, messages and progress titles: those of a call that only writes a
     log left out."""
     files = [p for d in ('ui', 'boot', 'menu') for p in sorted((ROOT / 'target' / d).glob('*.?pp'))]
+    files = [p for p in files if not p.name.startswith('tutorial')]  # it speaks in sentences
     files += [ROOT / 'target/records/settings.hpp', ROOT / 'target/content/pack_plan.hpp']
     files += [ROOT / 'target/content/open_xy_mods.cpp', ROOT / 'target/content/open_xy_mods.hpp']
     texts = []
@@ -514,7 +515,7 @@ class FitTest(unittest.TestCase):
     }
     # The lines under a message's title, in the small face.
     MESSAGES = (
-        'It can change everything in this menu until you unplug it.',
+        'It can change everything in XY Forever until you unplug it.',
         'This can take a moment after a power cut or file transfer.',
     )
 

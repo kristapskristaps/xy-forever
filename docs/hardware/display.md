@@ -56,7 +56,8 @@ The work goes first (`key_ui_pace.ipp`; `operation` says when something runs):
   itself. A changed screen (a key, the next step) may go 10 ms into debt, which the moving pictures then wait for.
 - **Nothing in it waits for the display.** While a picture is being sent the next one is left out. Exceptions: the
   crash and fault screens, a start's screens, the last picture before a boot, and a question's first picture and the
-  first one after its answer. A press answers it only from 400 ms after its picture is on the display (`gate_ms`).
+  first one after its answer. A press answers it only from 400 ms after its picture is on the display (`gate_ms`),
+  and until it is answered no key or knob reaches the page beneath.
 - **Waits come first:** in the middle of B's own work a picture comes up to 20 ms later, so that B's next wait for A
   takes it. A loop that asks for pictures (`job_frame`) looks only every 2 ms.
 
@@ -67,7 +68,8 @@ The work goes first (`key_ui_pace.ipp`; `operation` says when something runs):
 | "almost there" | what the first start's setup still does; a computer connecting | the menu loop |
 | the empty pages, the USB question | reading the packs, a computer's requests and transfers, saves | the menu loop, B's waits for A |
 | the hold on Uninstall | reading the packs, a save of settings, the menu log's write | the menu loop, B's waits for A |
-| screen saver | the same; a job, a plan or a computer's request ends it | the menu loop only |
+| the tutorial: PLAY held | a computer's requests and transfers; its own practice needs no storage | the menu loop |
+| screen saver | the same as on the empty pages; a job, a plan or a computer's request ends it | the menu loop only |
 
 A works on a memory of its own, so a picture slows it only where it waits for B.
 
@@ -80,7 +82,7 @@ Measured on the OP-XY (medians; an 8 MiB pack, files of 4 and 16 MiB under "almo
 | a file from it, serial / MTP | +0.5 % / -0.2 % | -0.9 % / -2.9 % |
 
 A picture of dots takes 0.2 to 0.4 ms to draw and flush, a whole screen up to 6 ms. With nothing else running, in
-pictures a second: the heartbeat and "no sound packs" 60, the screen saver about 53, "no firmware" 47, "almost there" 43,
+pictures a second: the heartbeat, "no sound packs" and PLAY held in the tutorial 60, the screen saver about 53, "no firmware" 47, "almost there" 43,
 "no mods" 40, the USB question 23 (none while nothing in them changes). Not measured: "checking storage" during a full
 scan.
 

@@ -18,6 +18,10 @@ void menu_begin(Result& r, Menu& m) {
     set_leaving(false); // (a choice that could not boot comes back here)
     boot_entry = ~0u;
     boot_waits = 0;
+    if (lesson_shown()) { // a computer asked for that boot: Home says why it failed
+        xyf::tutorial::leave(lesson);
+        lesson_changed();
+    }
     xyf::menu::start(app, xy_forever::xyf_boot::catalog());
     app.storage = xy_forever::xyf_boot::storage_view(); // the first row waits for the library
     bool passes = false;
@@ -64,7 +68,8 @@ void settings_step(Menu& m) {
 // Held keys: a held - / + repeats; m2 held on Uninstall: its bar, then the uninstall (as a key's).
 // the OS the Uninstall page names, checked as the uninstall checks it.
 void held_step(Result& r) {
-    if (xyf::key_repeat::due(held, ms_since(r.start_cycles))) dispatch(held.key, 1); // a held - / + repeats
+    if (xyf::key_repeat::due(held, ms_since(r.start_cycles)) && !lesson_shown())
+        dispatch(held.key, 1); // a held - / + repeats
     // only on the Uninstall page as it shows: anything over it, or no OS to go back to any more, ends the hold
     if (app.hold && (xy_forever::usb_menu::trust_prompt() || xy_forever::mods_io::converging() ||
                      xy_forever::mods_io::page_waits() || uninstall_runs() || saver.on ||
@@ -95,6 +100,20 @@ void held_step(Result& r) {
         }
         app.uninstall_os = os;
     }
+}
+
+// The tutorial's own pass. What covers it takes the keys, so PLAY's hold ends. It ends for what Home has to say: storage that
+// is gone, a change a computer has to repeat. A stuck USB link waits for Home.
+void lesson_step(bool lost) {
+    namespace U = xy_forever::usb_menu;
+    if (!lesson_shown()) return;
+    if (lost || app.storage == xyf::menu::storage_unavailable || U::must_repeat()) {
+        xyf::tutorial::leave(lesson);
+        return lesson_changed();
+    }
+    if (U::trust_prompt() || uninstall_runs() || xy_forever::mods_io::converging() || xy_forever::mods_io::page_waits())
+        end_hold();
+    if (xyf::tutorial::pass(lesson, ms_since(result.start_cycles))) lesson_changed();
 }
 
 // home answers every USB command; CONTINUE leaves home to boot the default. True: it left.
@@ -210,6 +229,7 @@ Pass converge_step(Result& r, Menu& m, bool lost) {
         if (xy_forever::mods_io::setup_ended()) {
             xy_forever::usb_menu::setup_end();
             XYF_SIM_LOG("setup: ended");
+            lesson_start(true); // once: under the waiting screen until that is over
         }
     }
     return pass_on;
@@ -302,6 +322,10 @@ Pass action_effect(Result& r, Menu& m, uint32_t action) {
         dirty = 1;
         return pass_next;
     }
+    if (action == uint32_t(Action::tutorial)) {
+        lesson_start(false);
+        return pass_on;
+    }
     app.screen = xyf::menu::Screen::main; // show the result line
     m.status = "Not available.";
     return pass_on;
@@ -365,9 +389,10 @@ Pass action_step(Result& r, Menu& m, bool lost, uint32_t action) {
 // the saver's start, frames and end; while it has the screen, nothing else redraws (one full redraw on the
 // wake shows the menu as it is then). True: its next frame.
 bool saver_step() {
-    // A screen that stays, USB work, a boot plan or a content change: it ends, idle starts again.
+    // A screen that stays, the tutorial, USB work, a boot plan or a content change: it ends, idle starts again.
     const bool build = xy_forever::usb_menu::page_busy() || xy_forever::mods_io::converging() ||
-                       xy_forever::mods_io::page_waits(); // (and the first start's setup, to its last page)
+                       xy_forever::mods_io::page_waits() || // (and the first start's setup, to its last page)
+                       lesson_shown();
     xyf::saver::warn(saver, xyf::battery::warning() != 0);
     const uint32_t steps =
         saver.on && frame_due(xyf::motion::full, true) ? xyf::motion::ticks(cycles_div1024() - presented_at) : 0;
@@ -385,7 +410,7 @@ bool saver_step() {
 
 // home's passing line (pass_line) goes passing_ms after it is first drawn, drawn once more.
 void passing_step(Result& r, Menu& m) {
-    if (xy_forever::mods_io::page_waits()) return; // home does not show yet
+    if (xy_forever::mods_io::page_waits() || lesson_shown()) return; // home does not show yet
     if (app.passing && app.passing != m.status) xyf::menu::pass_line(app, 0); // replaced or gone
     const uint32_t now = ms_since(r.start_cycles);
     if (const char* gone = xyf::menu::passing_step(app, now)) {
@@ -424,6 +449,7 @@ bool menu_pass(Result& r, Menu& m) {
         r.exit_reason = exit_link;
         return false;
     }
+    lesson_step(lost);
     XYF_LAP(lap_mods_prepare);
     jobs_step(m);
     if (const Pass p = converge_step(r, m, lost)) return p == pass_next;
@@ -498,7 +524,7 @@ void job_frame(bool waits) {
     if (menu_screen && ms_since(keys_at) >= wait_keys_ms) {
         read_keys();
         turn_knobs(ms_since(result.start_cycles));
-        if (xyf::key_repeat::due(held, ms_since(result.start_cycles))) dispatch(held.key, 1);
+        if (xyf::key_repeat::due(held, ms_since(result.start_cycles)) && !lesson_shown()) dispatch(held.key, 1);
     }
     const bool marks = menu_screen && marks_changed();
     const bool moving = moving_frame_due(waits);

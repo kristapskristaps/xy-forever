@@ -41,4 +41,16 @@ While `onboarding.json` says `running`, A reports `doubt_onboard` again and the 
 step skips what is done (a power cut after the copy goes on at its content set), so a cut setup resumes. An OP-XY updated from an earlier XY Forever has an OS in the library and no
 `onboarding.json`: it starts as it did, and the menu log says `setup: not due: | <base> | is in the library`.
 The line the setup leaves: "<name> <version> starts next, OP-XY 1.2.1 is on Firmware." (or "no OP-XY 1.2.1
-found."), or "OP-XY 1.2.1 is in the library and starts next." with no previous OS.
+found."), or "OP-XY 1.2.1 is in the library and starts next." with no previous OS. It shows once the tutorial is over.
+
+**The tutorial** ([menu guide](../guide/menu.md#the-tutorial), `ui/tutorial.hpp`) is offered each time a setup ends well,
+with or without OP-XY 1.2.1 found, and at no other time: `setup_ended` is its only trigger. On screen it comes after "almost there". Nothing is recorded, so a power cut on
+the offer skips it.
+
+- It ends by itself only for a lost storage link, storage that is gone, a change a computer has to repeat, or a boot a
+  computer asked for that failed: Home says which. A stuck USB link waits until it is over.
+- The screen saver never starts while it shows, its offer and its last page included (`saver_step`).
+- "done" on its last page and "boot" on Home are the same button. So, however it ended, a press that boots counts only
+  from 400 ms after Home is on the display, as an answer to the USB question does (`home_gate`). Earlier ones are dropped.
+- The USB question and an uninstall a computer started cover it and take the keys and turns. The step then comes back as
+  it was, without a hold of PLAY.
