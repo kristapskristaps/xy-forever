@@ -100,13 +100,14 @@ MODS = (
 MOD_CRC = 0x51AB0C12
 
 
-def mod_package(name, mod, kind, version='1.2.0', crc=MOD_CRC):
+def mod_package(name, mod, kind, version='1.2.0', crc=MOD_CRC, size=0):
     manifest = json.dumps(
         {'schema': 'open-xy.module', 'schema_version': 1, 'id': mod, 'name': name, 'kind': kind, 'version': version}
         | {'imports': {'open-xy': '0.5'}}
     ).encode()
-    head = struct.pack('<4sHHIIIII', b'XYMD', 4, 0, 32 + len(manifest), crc, 0, 32, len(manifest))
-    return head.ljust(32, b'\0') + manifest
+    size = max(size, 32 + len(manifest))
+    head = struct.pack('<4sHHIIIII', b'XYMD', 4, 0, size, crc, 0, 32, len(manifest))
+    return (head.ljust(32, b'\0') + manifest).ljust(size, b'\0')
 
 
 def mod_settings(on, version=1, **more):
@@ -275,6 +276,27 @@ def product_previews(lib, fb, out=None, small=None):
     save('firmware-delete.png')
     with_shift('firmware-shift.png')
     activity('firmware-install-again.png', install_again)
+    # The header's size (the widest, none on one that waits for its import or can't boot) beside every mark, SHIFT held.
+    lib.ui_chrome(b'v0.1.0', 3, b'')
+    lib.ui_battery(82, False, 640)
+    for state in ('startup', 'delete', 'install', 'cannot-boot'):
+        start()
+        lib.flow_startup(1)
+        lib.flow_image(1, 65535)
+        lib.flow_image(2, 65535)
+        if state == 'install':
+            lib.flow_pending(2)
+        lib.flow_base_marks((state == 'delete') << 2, 1 << 2)
+        row(0)
+        lib.flow_turn(1, {'startup': 0, 'cannot-boot': 2}.get(state, 1))
+        save('firmware-marks-%s.png' % state)
+        with_shift('firmware-marks-%s-shift.png' % state)
+    lib.ui_battery(-1, False)
+    lib.ui_chrome(b'v0.1.0', 0, b'')
+    start()
+    lib.flow_base_marks(0, 1 << 2)
+    row(0)
+    lib.flow_turn(1, 1)
     # What the next boot changes: another startup firmware picked, one waiting for its import.
     lib.flow_startup(2)
     save('firmware-picked.png')
@@ -347,7 +369,7 @@ def product_previews(lib, fb, out=None, small=None):
     # Mods (home's row only while an Open-XY starts next): reading, none, the list (one that did not load, one whose file is
     # bad, one switched on for the next boot), one kind, a kind without mods, "on only" with one turned off, a kind's page, SHIFT's
     # labels, a mod's page with why it did not load, turning on a bad file refused, damaged settings, a newer Open-XY's,
-    # many mods with long names.
+    # many mods with long names, the page of a large one.
     start()
     lib.flow_home(b'Open-XY 0.0.9', 0, 0)
     row(2)
@@ -416,6 +438,10 @@ def product_previews(lib, fb, out=None, small=None):
     lib.flow_key(KNOB2)
     save('mods-kept-off-page.png')
     with_shift('mods-page-shift.png')
+    long = mod_package('Retrospective Capture Extended', 'long', 'extension', '10.20.30-beta.4', size=12_900_000)
+    lib.flow_mods(b'', [(b'long', long)], b'', b'')
+    lib.flow_turn(1, 2)
+    save('mods-page-large.png')
     lib.flow_key(M1)
     lib.flow_key(M1)
     mods_example(lib)

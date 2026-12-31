@@ -1,4 +1,5 @@
 #include "ui/menu_view.hpp"
+#include "content/pack_plan.hpp"
 #include "platform/hw.hpp"
 #include "ui/frame.hpp"
 #include "ui/pages.hpp"
@@ -258,8 +259,8 @@ void draw_content(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
 void draw_mods(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     const open_xy::Table* const t = s.mods;
     const open_xy::Row* const mod = s.screen == Screen::mod ? selected_mod(s) : 0;
-    static const char* const facts[mod_facts] = {"on/off", "kind", "version"};
-    char text[open_xy::problem_bytes];
+    static const char* const facts[mod_facts] = {"on/off", "kind", "size", "version"};
+    char text[open_xy::problem_bytes], size[16];
     ui::Cell own[2 * mod_facts], kinds[open_xy::filters];
     const uint32_t count = mod ? mod_rows(s) : t && s.mods_cells ? t->shown : 0;
     ui::Cell *const names = mod ? own : static_cast<ui::Cell*>(s.mods_cells), *const values = names + count,
@@ -276,7 +277,13 @@ void draw_mods(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
         names[i].text = mod ? facts[i] : r.name;
         names[i].flags = (!mod || !i) && mod_changes(s, r) ? ui::cell_dot : 0u;
         if (!mod && !here) names[i].flags |= ui::cell_dim;
-        values[i].text = mod && i ? (i == 2 ? r.version : r.kind[0] ? r.kind : "-") : on ? "on" : here ? "off" : "-";
+        if (mod && i == 2) packs::size_text(size, packs::kib(r.size)); // the file's, from the folder's listing
+        values[i].text = mod && i ? (i == 1 ? (r.kind[0] ? r.kind : "-") :
+                                     i == 2 ? size :
+                                              r.version) :
+                         on       ? "on" :
+                         here     ? "off" :
+                                    "-";
         values[i].flags = mod && i ? 0u : !here ? ui::cell_dim : fixed ? 0u : ui::cell_turnable;
         names[i].count = values[i].count = 0;
         if (mod) continue;
@@ -440,7 +447,7 @@ void draw_uninstall(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
 // Firmware: each base by name, its status beside it: a check mark on the one the OP-XY starts (the website's radio),
 // "delete" on a row marked for deletion, "install" on one waiting for its import (both accent), "can't boot" on one that
 // can't (dimmed); an orange dot where the next boot changes it, a startup firmware picked since the last boot too. The
-// line: why m4 or a pick did nothing.
+// line: why m4 or a pick did nothing. The header: the selected one's image size, when it is known.
 char firmware_texts[max_bases][40] XYF_DATA = {}; // the rows' names (a whole library's: kept off the stack)
 void draw_firmware(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     ui::Cell names[max_bases], values[max_bases];
@@ -468,12 +475,17 @@ void draw_firmware(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
                           install && &b != next ? ui::cell_accent :
                                                   0u;
     }
+    char size[16];
     ui::Column columns[2];
     ui::Frame f;
     page_of(f, columns, names, values, n, s.base_selected, "firmware", "no firmware yet", s, chrome);
     f.line = s.base_note;
     if (!n) f.foot = copy_tfw;
     const uint32_t at = s.base_selected < n ? rows[s.base_selected] : 32u;
+    if (at != 32u && s.catalog->items[at].image_kib) {
+        packs::size_text(size, s.catalog->items[at].image_kib);
+        f.detail = size;
+    }
     f.labels[3] = at == 32u || s.shift_held   ? "" :
                   s.base_marks >> at & 1u     ? "undo" :
                   s.base_deletable >> at & 1u ? "delete" :

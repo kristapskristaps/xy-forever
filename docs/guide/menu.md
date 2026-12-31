@@ -51,7 +51,8 @@ The light on the side is the OS's: orange while charging, green from 90% or when
 
 The firmware in your library, one per row. A check mark (✓) marks the startup firmware: the one the OP-XY starts at
 power-on. A dot marks what the next boot changes: a new startup firmware, one to **install** or to **delete**. One that
-can't start is grey and says **can't boot**.
+can't start is grey and says **can't boot**. The header shows the size of the selected firmware itself, without the
+factory files that versions share.
 
 - **Knob 1** moves through the list; its push picks the selected firmware as the startup firmware.
 - **Knob 2** picks too, turned or pushed. On Home, knob 2 on the firmware row steps through them.
@@ -95,7 +96,7 @@ on home only while the startup firmware is an Open-XY build that can load them; 
 are meanwhile. For a build added before XY Forever noted that, the row shows once you have mods.
 
 - **Knob 1** picks the kind; its push opens that kind's own page. The page opens again on the kind you left.
-- **Knob 2** moves through the mods; its push opens a mod's page (kind, version).
+- **Knob 2** moves through the mods; its push opens a mod's page (kind, size, version).
 - **Knob 3** turns the selected mod on (clockwise) or off (anticlockwise); a push flips it.
 - **SHIFT + m3** turns every mod listed on, or off if they all are. It leaves the other kinds alone.
 
