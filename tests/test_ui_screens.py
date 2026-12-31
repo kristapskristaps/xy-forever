@@ -258,7 +258,8 @@ class UiScreensTest(unittest.TestCase):
             (x, y): x + k / len(rows) for x in range(59) for rows in [beat[(x + 28) % 29]] for k, y in enumerate(rows)
         }
         self.lib.ui_render_checking(self.fb, 0)
-        resting = {x: self.dots()[x, 10] for x in range(59)}  # a row no beat reaches
+        grid = self.dots()
+        resting = {x: grid[x, 10] for x in range(59)}  # a row no beat reaches
         for ms, dots in self.light(self.lib.ui_render_checking, range(0, 3900, 171)):
             pen = ms / 1900 * 59 % 59
             for (x, y), shade in dots.items():
