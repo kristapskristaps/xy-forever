@@ -522,7 +522,7 @@ uint64_t stock_call(uint32_t address, const uint64_t* a, unsigned count) {
                 if (fault == 2) w8(buffer + bytes - 2, 0x55);
             }
         } else if (fault != 1) {
-            const char* info = fault == 2 ? "sw_version:65536.0.1" : "app_sw_version:1.0.7+0;mode:normal";
+            const char* info = fault == 2 ? "sw_version:65536.0.1" : "sw_version:1.0.7+0";
             const uint32_t index = xy_forever::knob_input::write_index, w = r32(index);
             const uint32_t frame = xy_forever::knob_input::queue + (w % 128) * xy_forever::knob_input::slot_bytes;
             w8(frame, 0x41);

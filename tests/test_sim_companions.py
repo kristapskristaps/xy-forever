@@ -33,7 +33,11 @@ class CompanionsTest(T.Driver, unittest.TestCase):
         lines = []
         self.assertEqual(host_probe.companions(dev, lines.append), 0, lines)
         self.assertEqual(
-            lines[1:], ['Backplane: 1.0.7+0 (mode: application)', 'Bluetooth: 1.0.1+0 (mode: application)']
+            lines[1:],
+            [
+                'Backplane: 1.0.7+0 (mode: application, inferred from framed reply)',
+                'Bluetooth: 1.0.1+0 (mode: application)',
+            ],
         )
         for fault, expected in [(1, (3, 3, 2)), (2, (4, 3, 0)), (0, (2, 2, 1))]:
             self.assertTrue(self.sim.control(f'set companion_fault {fault}').get('ok'))

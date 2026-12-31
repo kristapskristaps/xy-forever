@@ -64,6 +64,8 @@ The builder checks their scope and the seven CRC spans for the UART table and su
 
 - Backplane on UART0 stays under the key poll. Send on route 0x14. Observe type 10 on 0x41 in the consumed
   slots alongside keys, knobs and battery, without draining the UART. The computer reads the result later.
+  The 1.0.7 application gives a version without a mode field. A framed version reply identifies the application
+  by inference (the Cypress loader speaks raw packets). The wire mode stays 0 in the absence of direct evidence.
 - Bluetooth on UART1 must be closed and idle. Borrow it at 1 Mbaud with flow control. Read with both output
   pointers to avoid the dispatcher. Listen for a greeting (0xaa application, 0xbb bootloader), accept metadata
   only on 0x38 with type 10 and a valid frame CRC. The DMA completion clears TX active and kicks the queue

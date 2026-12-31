@@ -246,7 +246,12 @@ def companions(dev, out=say):
         if status >= len(statuses) or mode >= len(modes):
             raise ValueError('unknown companion status or mode')
         value = '%d.%d.%d+%d' % tuple(parts) if status == 2 else statuses[status]
-        out(f'{label}: {value} (mode: {modes[mode]})')
+        # Stock backplanes give no mode field. Their application speaks framed TE serial,
+        # their Cypress loader speaks raw packets. Only infer from an actual version reply.
+        description = (
+            'application, inferred from framed reply' if start == 0 and status == 2 and not mode else modes[mode]
+        )
+        out(f'{label}: {value} (mode: {description})')
         failed |= status != 2
     return int(failed)
 
