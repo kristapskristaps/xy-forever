@@ -8,7 +8,7 @@ Part of [XY Forever architecture](../ARCHITECTURE.md).
   1.2.1 bootloader (`*_spans.hpp`, `CONSTRUCT_SPANS`, `DIRECT_SPANS`, key UI, peer and
   server spans); the build re-checks each CRC.
 - Calls go through noinline wrappers or direct calls; the builder's call audit rejects any
-  target it cannot resolve, every forbidden target (SPI flash and metadata, updater, companions,
+  target it cannot resolve, every forbidden target (SPI flash and metadata, updater, companion programming,
   stock `.tfw` pipeline, the unbounded stock RPC `889f869e`/`889f7b12`) and any boot-ROM entry
   but memcpy and the OTP read/init ([OTP](../hardware/otp.md)). Scoped groups: the five request builders
   only from `file_client`, A's posix stat/open/close only from the marker check, rename only A's.

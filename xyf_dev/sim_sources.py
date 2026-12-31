@@ -39,6 +39,7 @@ TARGET_SOURCES = (
     'ui/pages',
     'ui/gfx',  # the bar's scale() (nothing is drawn)
     'ui/knob_input',  # the knob reader
+    'ui/companions',
     'ui/battery',  # the battery's readings and the LED
     'usb/mtp_session',
 )

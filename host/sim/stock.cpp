@@ -8,6 +8,7 @@
 // the boot partition (a host file: two partitions, the stock writer's commit-last order).
 // A function the simulator does not stand in for ends the processor (crash), never guesses.
 #include "runtime.hpp"
+#include "ui/knob_input.hpp"
 #include "boot_crypto.hpp"
 #include "menu/usb_menu.hpp"
 #include "link/managed_blob_link.hpp"
@@ -467,6 +468,72 @@ uint64_t stock_call(uint32_t address, const uint64_t* a, unsigned count) {
     auto p = [a](unsigned i) { return reinterpret_cast<void*>(uintptr_t(a[i])); };
     auto s = [a](unsigned i) { return static_cast<const char*>(reinterpret_cast<void*>(uintptr_t(a[i]))); };
     switch (address) {
+    // The Nordic's response can be split across DMA reads. UART0 stays under the stock key poll.
+    case 0x11a049aau:
+    case 0x11a04b88u:
+    case 0x11a04c80u:
+    case 0x11a04b42u: {
+        constexpr uint32_t nordic = 0x88a3e014u + 0x80f8, psoc = 0x88a522c8u + 0x80f8;
+        static const uint8_t greeting[] = {2, 49, 5, 5, 1, 187, 103, 0};
+        static const uint8_t answer[] = {2,   56, 35,  10, 31,  109, 111, 100, 101, 58,  110, 111, 114,
+                                         109, 97, 108, 59, 115, 119, 95,  118, 101, 114, 115, 105, 111,
+                                         110, 58, 49,  46, 48,  46,  49,  43,  48,  59,  99,  0};
+        static unsigned at = 0, bytes = 0;
+        const int fault = shared->companion_fault;
+        if (u(0) != nordic && !(address == 0x11a04b42u && u(0) == psoc)) crash("unexpected UART access");
+        const uint32_t buffer = r32(nordic + 0x24);
+        if (address == 0x11a049aau) {
+            if (u(1) != 1 || u(2) != 1000000 || u(3) != 1 || r8(nordic + 12)) crash("bad Nordic open");
+            at = bytes = 0;
+            w8(nordic + 12, 1);
+            return 1;
+        }
+        if (address == 0x11a04c80u) {
+            w8(nordic + 12, 0);
+            log("Nordic closed");
+            return 0;
+        }
+        if (address == 0x11a04b88u) {
+            const unsigned n = bytes - at > 6 ? 6 : bytes - at;
+            *static_cast<const uint8_t**>(p(1)) = static_cast<const uint8_t*>(host(buffer + at));
+            *static_cast<uint32_t*>(p(2)) = n;
+            at += n;
+            return 0;
+        }
+        const auto* data = static_cast<const uint8_t*>(p(1));
+        if (u(2) != 7 || u(3) || data[0] != 4 || data[1] != (u(0) == nordic ? 0x83 : 0x14) || !data[2] ||
+            data[3] != 9 || data[6])
+            crash("not an empty information request");
+        uint8_t crc = 0;
+        for (uint8_t v : {data[1], data[2], uint8_t(9), uint8_t(0)}) {
+            crc ^= v;
+            for (int j = 0; j < 8; ++j) crc = uint8_t((crc >> 1) ^ ((crc & 1) ? 0xb2 : 0));
+            crc ^= 0xea;
+        }
+        if (data[4] != (crc ? 2 : 1) || data[5] != (crc ? crc : 1)) crash("bad information CRC");
+        log("companion info: %s", u(0) == nordic ? "Nordic" : "PSoC");
+        if (u(0) == nordic) {
+            if (fault == 1) {
+                memcpy(host(buffer), greeting, sizeof(greeting));
+                bytes = sizeof(greeting);
+            } else {
+                memcpy(host(buffer), answer, sizeof(answer));
+                bytes = sizeof(answer);
+                if (fault == 2) w8(buffer + bytes - 2, 0x55);
+            }
+        } else if (fault != 1) {
+            const char* info = fault == 2 ? "sw_version:65536.0.1" : "app_sw_version:1.0.7+0;mode:normal";
+            const uint32_t index = xy_forever::knob_input::write_index, w = r32(index);
+            const uint32_t frame = xy_forever::knob_input::queue + (w % 128) * xy_forever::knob_input::slot_bytes;
+            w8(frame, 0x41);
+            w8(frame + 2, 10);
+            w8(frame + 3, uint8_t(strlen(info)));
+            memcpy(host(frame + 4), info, strlen(info));
+            w32(index, w + 1);
+            w32(xy_forever::knob_input::read_index, w + 1);
+        }
+        return 0;
+    }
     // USB (B)
     case 0x88a35044u: cdc_start(); return 0;
     case 0x88a34fecu: cdc_stop(); return 0;

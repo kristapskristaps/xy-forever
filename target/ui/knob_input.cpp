@@ -1,6 +1,7 @@
 #include "ui/knob_input.hpp"
 #include "platform/hw.hpp"
 #include "ui/battery.hpp"
+#include "ui/companions.hpp"
 // Knob turns (knob_input.hpp). Reads only: the two index words and the slots between them.
 namespace xy_forever { namespace knob_input {
 // Initialized data, not BSS: the cold link has no zero-initialization.
@@ -56,6 +57,8 @@ void frame(uint32_t a, uint32_t now_ms, int32_t* add) {
     Result& r = result;
     const uint32_t first = byte(a), type = byte(a + 2), length = byte(a + 3);
     if (type != frame_type) {                            // a key frame, a reply, a log: not a knob's
+        if (first == route && length <= slot_bytes - 4 && (type == 5 || type == 10))
+            xyf::companions::observe(type, XYF_PTR(const volatile uint8_t*, a + 4), length);
         if (first == route) xyf::battery::take(type, a + 4, length); // the battery's answers (battery.hpp)
         return;
     }

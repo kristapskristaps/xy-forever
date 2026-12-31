@@ -19,7 +19,8 @@ CMD_LEAVES = (  # (first type, last type, file, title)
     (0x49, 0x4C, 'cmd-storage.md', 'package and storage reports'),
     (0x4D, 0x4F, 'cmd-config.md', 'saved inputs'),
     (0x50, 0x52, 'cmd-battery.md', 'the battery'),
-    (0x53, 0x5F, 'cmd-tutorial.md', 'the tutorial'),
+    (0x53, 0x53, 'cmd-tutorial.md', 'the tutorial'),
+    (0x54, 0x5F, 'cmd-companions.md', 'companion inventory'),
     (0x60, 0x7F, 'cmd-diag.md', 'diagnostics'),
 )
 DOC_LEAVES = tuple(

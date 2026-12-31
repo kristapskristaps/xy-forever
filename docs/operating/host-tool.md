@@ -12,6 +12,10 @@ flags. For `library-add --content DIR`: the release's official content; the entr
 `firmware.version` and verified content blobs (list-only imports need matching live content or existing verified
 blobs).
 
+`uv run xyf-host companions` asks the backplane and Bluetooth chip for their running versions and modes and
+reports whether stock marked an update pending in RAM. It does not enter update mode. A missing version makes
+the command exit 1. See [companion inventory](../hardware/tfw.md#companion-inventory).
+
 Commands with `--yes-*` are dry runs without that flag. The file commands below act at once.
 
 Manual changes may touch `/yaffs2` except the protected marker and updater inbox in SAFETY.md.

@@ -16,6 +16,8 @@ Part of [Hardware and stock-code facts](../HARDWARE.md).
   - SPI metadata: `11a05312`
   - updater: `88a2863c`, `88a2775e`, `88a2830e`
   - companion programming: `88a2742c`, `88a2756e`, `88a26f90`, `88a26a80`, `88a27278`
+  - companion mode changes, stock metadata queries and updater helpers: `11a09582`, `88a26e7e`, `88a26f5e`, `88a23a28`,
+    `88a2366a`, `88a2374c`, `88a2383e`, `11a07412`
   - stock `.tfw` pipeline: `88a25d28`, `88a25c6c`, `88a2901a`, `88a28cfc`, `88a27d00`,
     `88a196cc`, `88a18cae`, `88a1871c`, RAM disk `88a14820`, `11a05340`, `88a21456`, `88a34ed0`
   - boot ROM: every entry but memcpy `040201c4` and the OTP read/init below

@@ -9,6 +9,7 @@ void report_turn();
 void state_get(uint8_t seq, const uint8_t* payload, U32 length);
 void storage_space_product(U32 a, U32 b, U32& hi, U32& lo);
 void storage_space(uint8_t seq, const uint8_t* payload, U32 length);
+void companions_get(uint8_t seq, const uint8_t* payload, U32 length);
 void battery_get(uint8_t seq, const uint8_t* payload, U32 length);
 void menu_tutorial(uint8_t seq, const uint8_t* payload, U32 length);
 void package_turn();

@@ -498,6 +498,7 @@ static const Command commands[] = {
     {P::t_package_list, package_list},
     {P::t_state_get, state_get},
     {P::t_storage_space, storage_space},
+    {P::t_companions_get, companions_get},
     {P::t_battery_get, battery_get},
     {P::t_menu_tutorial, menu_tutorial},
     {P::t_job_status, job_status},

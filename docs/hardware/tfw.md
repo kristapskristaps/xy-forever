@@ -54,7 +54,34 @@ Part of [Hardware and stock-code facts](../HARDWARE.md).
 - **Host tools:** `../tools/tfw-decrypt/`; `uv run xyf-package extract-os` makes an OS-only
   library entry from an official `.tfw` (bootloader member never read).
 
+## Companion inventory
+
+Only the explicit `xyf-host companions` request asks the chips. See [companions.get](../protocol/cmd-companions.md)
+and `target/ui/companions.cpp`. B reads the stock update flag in RAM and sends each available chip one empty
+type 9. No arbitrary payload, greeting reply or type 0x0d. Only this reader may call the four raw serial entries
+(open 11a049aa, enqueue 11a04b42, read 11a04b88, close 11a04c80). They are in L1 instruction SRAM.
+The builder checks their scope and the seven CRC spans for the UART table and supporting code.
+
+- Backplane on UART0 stays under the key poll. Send on route 0x14. Observe type 10 on 0x41 in the consumed
+  slots alongside keys, knobs and battery, without draining the UART. The computer reads the result later.
+- Bluetooth on UART1 must be closed and idle. Borrow it at 1 Mbaud with flow control. Read with both output
+  pointers to avoid the dispatcher. Listen for a greeting (0xaa application, 0xbb bootloader), accept metadata
+  only on 0x38 with type 10 and a valid frame CRC. The DMA completion clears TX active and kicks the queue
+  through the checked UART table. Wait for idle before closing, since stock close can spin on active TX.
+- The version comes from sw_version or, if absent, app_sw_version. Missing evidence stays unknown. A version
+  in a package or the RAM record cannot establish what is running.
+
 ## Companion recovery hazards (offline findings; programming is not built yet)
+
+Stock 1.2.1 reloads the record at 0x11b0128c from SPI on startup. A pending 0xab0d diverts the normal NAND
+path to stock recovery. In emulation a normal boot sent no UART1 frames before XY Forever. COM and missing boot
+images reached the stock Nordic handler, which answered 0xbb with exit (0x18). XY Forever cannot prevent that
+response before it starts. A journal on yaffs alone does not establish recovery.
+
+Never program the backplane or either Nordic bootloader slot. Changing Bluetooth mode and the first application
+write each require separate explicit approval at the time. A future approved updater must retry interrupted writes
+before OS boot, with a fixed limit, then stay in the menu on failure. See [#33](https://github.com/trappar/xy-forever/issues/33)
+and [#54](https://github.com/trappar/xy-forever/issues/54).
 
 A silent keyboard/backplane PSoC can prevent NAND boot and the COM recovery path:
 keys and power management depend on it. Recovery after interrupted programming without
@@ -65,4 +92,4 @@ check; a response-driven transfer is not a safe on-device feature. Never write i
 inside a DFU session enters System OFF with no proven power-cycle recovery; outside a
 session it jumps to the application without validating it. Stock reinstall is therefore
 not a proven recovery for interrupted BLE programming. None of these findings relaxes
-[SAFETY.md](../SAFETY.md) or authorizes UART probes or programming.
+[SAFETY.md](../SAFETY.md) or authorizes additional UART probes or programming.

@@ -88,7 +88,7 @@ it before it unpacks, and the OP-XY installs it at the next start, even if you k
 XY Forever shares identical factory files across versions. Switching versions changes only the factory files
 that differ. Open-XY builds get their own content. A bare `.ldr` starts with the content already in place.
 
-XY Forever leaves the bootloader and companion chips alone. If a newer firmware needs changes to those chips,
+XY Forever leaves the bootloader and companion firmware unchanged. If a newer firmware needs changes to those chips,
 it might not work. Power on holding PLAY and pick another version.
 
 ## Sound packs

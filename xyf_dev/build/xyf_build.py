@@ -293,7 +293,17 @@ def check_mtp_usb(boot, targets):
 # (called only by 88a2123c, selector 0x13 with a 16-byte in/out buffer) and 04000050 (never called
 # by the 1.2.1 bootloader: unknown, the likeliest place of an OTP program entry). Writing OTP is
 # a brick path (SAFETY.md).
+COMPANION_CALLS = {'11a049aa', '11a04b42', '11a04b88', '11a04c80'}
 FORBIDDEN_TARGETS = {
+    # Companion setup, mode changes and the stock update path remain unreachable.
+    '11a09582',
+    '88a26e7e',
+    '88a26f5e',
+    '88a23a28',
+    '88a2366a',
+    '88a2374c',
+    '88a2383e',
+    '11a07412',
     '11a062c6',
     '11a06376',
     '11a06470',
@@ -794,6 +804,7 @@ def verify(out, boot):
         {'040201c4', '88a346a6', '88a3477a', 'indirect'}
         | KEY_UI_CALLS
         | BATTERY_L1_CALLS
+        | COMPANION_CALLS
         | PEER_CALLS
         | STORAGE_CALLS
         | remote_calls
@@ -857,6 +868,9 @@ def verify(out, boot):
     check_key_ui_spans(boot)
     require(has('xy_forever_key_ui'), 'Key UI hook missing')
     require(KEY_UI_CALLS <= targets, 'Key UI lacks expected stock calls')
+    check_spans(boot, parse_spans(target_source('companions.cpp'), 7, 'Companions'), 'Companions')
+    require(COMPANION_CALLS <= targets, 'Companion inventory lacks its serial calls')
+    check_scoped_calls(raw, COMPANION_CALLS, 'companions', ('companions',), 'Companion inventory')
     require(BATTERY_L1_CALLS <= targets, 'Battery lacks its stock send')
     check_scoped_calls(raw, BATTERY_L1_CALLS, 'battery', ('battery',), 'Battery message')
     # The stock text console (replaced by the XY Forever UI) is not an allowed target.
@@ -1067,6 +1081,7 @@ CORE_MODULES = (
     'key_ui',
     'knob_input',
     'battery',
+    'companions',
     'boot_services',
     'storage_server',
     'file_engine',
@@ -1156,6 +1171,7 @@ MODULE_OBJECTS = (
     'key_ui',
     'knob_input',
     'battery',
+    'companions',
     'gfx',
     'pages',
     'frame',

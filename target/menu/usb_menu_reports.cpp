@@ -12,6 +12,7 @@
 #include "menu/usb_menu_pack_plan.hpp"
 #include "menu/usb_menu_uninstall.hpp"
 #include "ui/battery.hpp"
+#include "ui/companions.hpp"
 namespace usb_service {
 // Required package/state/space reports. Package hashes are streamed one IO per menu pass.
 // The completed-job workspace is reusable; last job.status and MTP's slot remain intact.
@@ -320,6 +321,27 @@ void storage_space_product(U32 a, U32 b, U32& hi, U32& lo) {
     const U32 mid = (ll >> 16) + (lh & 0xffffu) + (hl & 0xffffu);
     lo = (ll & 0xffffu) | (mid << 16);
     hi = hh + (lh >> 16) + (hl >> 16) + (mid >> 16);
+}
+void companions_get(uint8_t seq, const uint8_t* payload, U32 length) {
+    const U32 code = length != 8               ? P::s_bad_request :
+                     P::get32(payload) != 1    ? P::s_unsupported :
+                     P::get32(payload + 4) > 1 ? P::s_bad_request :
+                                                 P::s_ok;
+    result.last_status = code;
+    if (code != P::s_ok) return (void)status_only(P::t_companions_get, seq, code);
+    const auto& report = xyf::companions::inventory(P::get32(payload + 4) != 0);
+    uint8_t reply[60];
+    P::put32(reply, code);
+    P::put32(reply + 4, 1);
+    P::put32(reply + 8, report.pending);
+    for (U32 i = 0; i < 2; ++i) {
+        const auto& r = i ? report.ble : report.psoc;
+        uint8_t* p = reply + 12 + i * 24;
+        P::put32(p, r.status);
+        P::put32(p + 4, r.mode);
+        for (U32 j = 0; j < 4; ++j) P::put32(p + 8 + j * 4, r.version[j]);
+    }
+    send(P::t_companions_get, seq, reply, sizeof(reply));
 }
 // The battery's last reading (battery.hpp), from RAM: nothing is asked of the PSoC here.
 void battery_get(uint8_t seq, const uint8_t* payload, U32 length) {

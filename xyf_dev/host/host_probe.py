@@ -21,6 +21,7 @@ def say(line):
 
 
 def configure(sub):
+    sub.add_parser('companions', help='ask the backplane and Bluetooth chip for versions and modes (read-only)')
     inputs = sub.add_parser(
         'inputs', help="the menu's last 32 raw key events and knob records, oldest first (diag.status, read-only)"
     )
@@ -211,8 +212,49 @@ def battery(dev, out=say):
     return 0
 
 
+def companions(dev, out=say):
+    """Start once. Subsequent calls read RAM, even when a chip is silent."""
+    statuses = (
+        'not asked',
+        'waiting',
+        'received',
+        'no answer',
+        'invalid reply',
+        'identity mismatch',
+        'port busy',
+        'serial error',
+        'close failed',
+    )
+    modes = ('unknown', 'application', 'bootloader')
+    for attempt in range(5):
+        if attempt:
+            time.sleep(0.15)
+        code, body = dev.call(P.ids.COMPANIONS_GET, struct.pack('<II', 1, int(attempt == 0)))
+        if code:
+            raise OSError('companions.get: %s' % P.status_name(code))
+        if len(body) < 56:
+            raise ValueError('short companions.get reply')
+        version, pending, *fields = struct.unpack_from('<14I', body)
+        if version != 1 or pending > 1:
+            raise ValueError('invalid companions.get reply')
+        if fields[0] != 1:
+            break
+    out('Stock update pending in RAM: ' + ('yes' if pending else 'no'))
+    failed = False
+    for label, start in [('Backplane', 0), ('Bluetooth', 6)]:
+        status, mode, *parts = fields[start : start + 6]
+        if status >= len(statuses) or mode >= len(modes):
+            raise ValueError('unknown companion status or mode')
+        value = '%d.%d.%d+%d' % tuple(parts) if status == 2 else statuses[status]
+        out(f'{label}: {value} (mode: {modes[mode]})')
+        failed |= status != 2
+    return int(failed)
+
+
 def command(dev, args):
     try:
+        if args.command == 'companions':
+            return companions(dev)
         if args.command == 'inputs':
             return inputs(dev, args.watch)
         if args.command == 'frames':

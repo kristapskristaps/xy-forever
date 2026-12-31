@@ -20,9 +20,8 @@ needs the highest bar of confidence. These rules are binding and override conven
 - **Never run the official updater or TE tools near the device.** An unmodified
   official OS in the library keeps its own updater, which can stage a bootloader
   flash.
-  - Official 1.2.5 and 1.2.6 may be imported and started from the library, OS and
-    content: the maintainer has run both on an OP-XY.
-  - The importer never installs their bootloader.
+  - Official 1.2.5/1.2.6 OS and content may run from the library. Their bootloaders are never installed.
+- **[Companions](hardware/tfw.md#companion-inventory) are read-only.**
 - **Never write SPI metadata** (the record at SPI `0xc000`: upgrade marker, `factory`
   field). This one gives way only to the maintainer's explicit, separate yes for that exact operation.
 

@@ -2,7 +2,7 @@
   "$comment": "XY Forever serial protocol v1: the single source. scripts/gen/protogen.py validates it and generates target/usb/usb_proto_ids.hpp, clients/python/src/xy_forever/usb_proto_ids.py, clients/ts/src/v1.ts and docs/PROTOCOL.md. Describes the protocol as the device speaks it today; planned additions are only in 'reserved'. `since` on a command, status, event or hello key is the version that introduced its current form. `streams` are byte streams with the frames a correct parser finds in them (direction to_device: requests, which the simulator test also sends to the device code).",
   "protocol": {
     "name": "XY Forever serial protocol",
-    "version": "1.60",
+    "version": "1.61",
     "intro": [
       "XY Forever is a firmware manager for the teenage engineering OP-XY, with sound packs. While its menu runs, the OP-XY's processor B answers this protocol over USB. Tools use it to list, read, write and delete files, take screenshots, stage and install builds, set the startup firmware and restart the device.",
       "Transport: USB CDC serial, the raw frame stream (table below). The device answers only while the XY Forever menu runs: after an XY Forever restart, or when the OP-XY is powered on with PLAY held (release it at the logo).",
@@ -1092,6 +1092,34 @@
       "doc": "For the install page, which waits for the tutorial before it goes on. A request with action 0 says that a page follows it: when one came within the last 10 s, or comes while the last page shows, that page says to go on at the computer. Action 1 ends the tutorial and nothing else, as STOP on the OP-XY does; without a tutorial it does nothing. It is no activity, as `battery.get`: a page may ask about once a second."
     },
     {
+      "type": "0x54", "name": "companions.get", "symbol": "companions_get", "class": "product",
+      "since": "1.61", "switch": null,
+      "summary": "read the backplane and Bluetooth versions and modes",
+      "timeout_ms": 5000, "destructive": false, "while_busy": "busy",
+      "request": {"size": [8, 8], "fields": [
+        {"name": "version", "type": "u32", "doc": "API version 1"},
+        {"name": "start", "type": "u32", "range": [0, 1], "doc": "1 asks both chips once, 0 only reads the result"}
+      ]},
+      "reply": {"size": [56, 56], "on_error": "status", "extensible": true, "fields": [
+        {"name": "version", "type": "u32", "doc": "reply format 1"},
+        {"name": "pending", "type": "u32", "doc": "1 if the stock RAM record showed an update pending at the last query"},
+        {"name": "psoc_status", "type": "u32", "doc": "0 not asked, 1 waiting, 2 version received, 3 timeout, 4 invalid metadata, 5 identity mismatch, 6 port busy, 7 serial error, 8 close failed"},
+        {"name": "psoc_mode", "type": "u32", "doc": "0 unknown, 1 application, 2 bootloader"},
+        {"name": "psoc_major", "type": "u32", "doc": "major version"},
+        {"name": "psoc_minor", "type": "u32", "doc": "minor version"},
+        {"name": "psoc_patch", "type": "u32", "doc": "patch version"},
+        {"name": "psoc_build", "type": "u32", "doc": "build number"},
+        {"name": "ble_status", "type": "u32", "doc": "0 not asked, 1 waiting, 2 version received, 3 timeout, 4 invalid metadata, 5 identity mismatch, 6 port busy, 7 serial error, 8 close failed"},
+        {"name": "ble_mode", "type": "u32", "doc": "0 unknown, 1 application, 2 bootloader"},
+        {"name": "ble_major", "type": "u32", "doc": "major version"},
+        {"name": "ble_minor", "type": "u32", "doc": "minor version"},
+        {"name": "ble_patch", "type": "u32", "doc": "patch version"},
+        {"name": "ble_build", "type": "u32", "doc": "build number"}
+      ]},
+      "errors": ["bad_request", "unsupported"],
+      "doc": "Send start 1 once. While the backplane status is waiting, read with start 0 after 150 ms. Another start during the wait returns the current result. The menu keeps reading keys. Version numbers are meaningful only with status 2. Mode may be known from a greeting alone. No greeting is answered by this reader and neither chip changes mode."
+    },
+    {
       "type": "0x38", "name": "config.startup", "symbol": "startup", "class": "product",
       "since": "1.45", "switch": null,
       "summary": "pick the startup firmware, as the menu's Firmware page does; with prepare, get it ready now",
@@ -1224,7 +1252,7 @@
     {"name": "hello", "message": "hello", "direction": "request", "seq": 1, "fields": {},
      "hex": "58460101000000004c8d0632"},
     {"name": "hello, answered", "message": "hello", "direction": "reply", "seq": 1, "status": "ok",
-     "fields": {"info": "XYF1;service=usb;role=b;proto=1.60;install=stock-88a06a7e;version=0.1.0;image=f458e3cc;mode=product;payload=4160;read=1024;stage=7340032;cmds=00000020000c6eea03f7001f7fff003e;dev=1;confirm=1;trust=none;serial=on;pipe=4;stage2=0"}, "hex": "58468101e700000000000000585946313b736572766963653d7573623b726f6c653d623b70726f746f3d312e36303b696e7374616c6c3d73746f636b2d38386130366137653b76657273696f6e3d302e312e303b696d6167653d66343538653363633b6d6f64653d70726f647563743b7061796c6f61643d343136303b726561643d313032343b73746167653d373334303033323b636d64733d30303030303032303030306336656561303366373030316637666666303033653b6465763d313b636f6e6669726d3d313b74727573743d6e6f6e653b73657269616c3d6f6e3b706970653d343b7374616765323d30440727d0"},
+     "fields": {"info": "XYF1;service=usb;role=b;proto=1.61;install=stock-88a06a7e;version=0.1.0;image=f458e3cc;mode=product;payload=4160;read=1024;stage=7340032;cmds=00000020001c6eea03f7001f7fff003e;dev=1;confirm=1;trust=none;serial=on;pipe=4;stage2=0"}, "hex": "58468101e700000000000000585946313b736572766963653d7573623b726f6c653d623b70726f746f3d312e36313b696e7374616c6c3d73746f636b2d38386130366137653b76657273696f6e3d302e312e303b696d6167653d66343538653363633b6d6f64653d70726f647563743b7061796c6f61643d343136303b726561643d313032343b73746167653d373334303033323b636d64733d30303030303032303030316336656561303366373030316637666666303033653b6465763d313b636f6e6669726d3d313b74727573743d6e6f6e653b73657269616c3d6f6e3b706970653d343b7374616765323d3022cfe89d"},
     {"name": "read 1024 bytes from offset 0", "message": "file.read", "direction": "request", "seq": 2,
      "fields": {"path": "/yaffs2/firmware.version", "offset": 0, "length": 1024}, "hex": "58460302210000002f7961666673322f6669726d776172652e76657273696f6e000000000000040000689897a6"},
     {"name": "file.read, file not found", "message": "file.read", "direction": "reply", "seq": 2, "status": "not_found",

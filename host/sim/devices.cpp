@@ -137,6 +137,19 @@ void cold_state(int which, bool power_on, bool play) {
     if (which == 1) {
         w32(0x880734c0u, 0x11a03e04u);                   // stock CDC receive callback
         w8(0x88a35934u, 0);                              // stock USB not started
+        // Retained UART objects, as the companion inventory expects them after the menu opens UART0.
+        for (uint32_t i = 0; i < 2; ++i) {
+            const uint32_t h = i ? 0x88a3e014u : 0x88a522c8u, u = h + 0x80f8;
+            w32(h, i ? 0x88a24220u : 0x88a24b48u);
+            w32(h + 0x80f0, u);
+            w8(h + 0x7f61, !i);
+            w32(u, 0x11b0122cu);
+            w8(u + 12, !i);
+            w32(u + 0x18, 0x2000);
+            w32(u + 0x1c, 0x88800000u + i * 0x4000);
+            w32(u + 0x20, 0x1000);
+            w32(u + 0x24, 0x88802000u + i * 0x4000);
+        }
         // Boot-time key snapshot (PSoC reply type 0x42, 10-byte bitmap; KPlay = bit 51).
         const uint32_t frame = 0x8807ce7eu;
         memset(host(frame), 0, 16);
