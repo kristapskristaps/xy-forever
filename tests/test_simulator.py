@@ -555,14 +555,16 @@ class SimulatorTest(Driver, unittest.TestCase):
     # open is a power cut for yaffs: no checkpoint, a full scan at the next mount).
     @pytest.mark.sim
     def test_reboot_closes_the_write_window(self):
-        """Kept: Reset: a reboot closes the write window first."""
+        """Kept: Reset: a reboot closes the write window first: the window as A's reset found it (the menu may have
+        opened it again since, for its log), and no mount after it a scan."""
         dev = self.connect(startup_ready=True)
         self.write_entry()
         boots = self.sim.status()['b_boots']
+        self.assertEqual(self.sim.status()['rw_at_reset'], -1)  # no reset of A yet
         self.assertEqual(dev.call(P.HOLD, struct.pack('<I', 1))[0], 0)
         self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 2))[0], 0)
         status = self.restarted(boots)
-        self.assertEqual((status['a_boots'], status['rw_open'], status['unclean_mounts']), (2, 0, 0))
+        self.assertEqual((status['a_boots'], status['rw_at_reset'], status['unclean_mounts']), (2, 0, 0))
 
     @pytest.mark.sim
     def test_silent_b_ends_the_session_with_the_write_window_closed(self):
@@ -823,14 +825,17 @@ class SimulatorTest(Driver, unittest.TestCase):
 
     def assert_nothing_reaches_a(self, commands):
         """commands() changes nothing in storage and sends A no request. A request of B's own (its keepalive every
-        250 ms, a look at the inbox) can fall between: then once more, as one the commands send comes every time."""
+        250 ms, a look at the inbox) can fall between: then once more, as one the commands send comes every time. The
+        clock is held: at the host's pace a keepalive can fall in every try."""
+        self.sim.set('hold_clock', 1)
         for _ in range(4):
             before = self.sim.status()
-            commands()
+            self.held(commands)
             after = self.sim.status()
             for name in ('storage_ops', 'rw_mounts'):
                 self.assertEqual(after[name], before[name], name)
             if after['to_a'] == before['to_a']:
+                self.sim.set('hold_clock', 0)
                 return
         self.fail('%d requests reached A, and some each time' % (after['to_a'] - before['to_a']))
 
@@ -1107,11 +1112,13 @@ class SimulatorTest(Driver, unittest.TestCase):
     def test_usb_mark_stays_hollow_while_the_device_scans_its_own_content(self):
         """Only the host's own transfers turn the USB mark: an upload stuck after its first data stays hollow (no turn by
         time alone, none while the home page's content scan, the device's own storage requests, runs), solid once it
-        ends."""
+        ends. The clock is held: at the host's pace the first data can come a turn (250 ms) after the upload began."""
+        self.sim.set('hold_clock', 1)
         self.sim.set('a_slow_ms', 20)  # the packs are still being read once the upload runs
         self.sim.control('power play')
         self.wait(lambda s: s['power_ons'] == 2 and s['listening'], what='the menu again')
-        dev = self.connect()
+        dev = self.dev = self.connect(hello=False)
+        self.assertEqual(self.held(dev.hello)[0], 0)
         data = bytes(3000)
         log = lambda: (self.dir / 'log.txt').read_text(errors='replace').splitlines()
         marks = lambda: [
@@ -1120,14 +1127,16 @@ class SimulatorTest(Driver, unittest.TestCase):
         self.assertEqual(marks(), [])  # hello and status: no turn
         begin = raw_path(BASE + 'log/stuck.bin') + struct.pack('<II', len(data), zlib.crc32(data))
         begin += hashlib.sha256(data).digest()
-        self.sim.until(lambda: dev.call(P.ids.WRITE_BEGIN, begin)[0] == 0, 'the upload taken', most=100)
-        self.assertEqual(dev.call(P.ids.WRITE_DATA, struct.pack('<I', 0) + data[:1000])[0], 0)
+        self.sim.until(
+            lambda: self.held(lambda: dev.call(P.ids.WRITE_BEGIN, begin))[0] == 0, 'the upload taken', most=100
+        )
+        self.assertEqual(self.held(lambda: dev.call(P.ids.WRITE_DATA, struct.pack('<I', 0) + data[:1000]))[0], 0)
         start = len(log())
         self.sim.until(lambda: any('menu: home content:' in line for line in log()[start:]), 'the content scan', 3000)
         self.sim.advance(2000)
         self.assertEqual(marks(), ['hollow'])  # since the data, no turn
-        self.assertEqual(dev.call(P.ids.WRITE_DATA, struct.pack('<I', 1000) + data[1000:])[0], 0)
-        self.assertEqual(dev.call(P.ids.WRITE_END)[0], 0)
+        self.assertEqual(self.held(lambda: dev.call(P.ids.WRITE_DATA, struct.pack('<I', 1000) + data[1000:]))[0], 0)
+        self.assertEqual(self.held(lambda: dev.call(P.ids.WRITE_END))[0], 0)
         self.sim.until(lambda: marks()[-1] == 'solid', 'the mark solid again', 1000)
 
     @pytest.mark.sim
@@ -1177,7 +1186,7 @@ class SimulatorTest(Driver, unittest.TestCase):
         renames."""
         root = self.dir / 'yaffs2'
         (root / 'bootloader.dev').write_bytes(b'dev menu\n')
-        dev = self.connect(startup_ready=True)
+        dev = self.dev = self.connect(startup_ready=True)
         self.settled(dev)  # next menu turn: deferred startup config read finished before counters
 
         def refused():
@@ -1363,7 +1372,7 @@ class SimulatorTest(Driver, unittest.TestCase):
         (root / 'xy-forever/wt/t/u/v').mkdir(parents=True)  # a tree 3 folders tall
         (root / 'xy-forever/wt/t/u/v/x.txt').write_bytes(b'x')
         (root / 'xy-forever/wt/s.txt').write_bytes(b's')
-        dev = self.connect(startup_ready=True)
+        dev = self.dev = self.connect(startup_ready=True)
         self.settled(dev)  # next menu turn: deferred startup config read finished before counters
 
         def refused():

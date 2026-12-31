@@ -44,14 +44,17 @@ class ImportNow(held.Held):
         return said[-1]
 
     def begin(self):
-        """The upload's import, slowed and seen running."""
+        """The upload's import, slowed and seen running, with the clock held: at the host's pace it can end before the
+        test acts on it."""
         self.queued.write_bytes(held.archive(self.wanted))
         self.menu_again(startup_ready=True)
         self.sim.set('a_slow_ms', 20)
-        self.assertEqual(self.ask('opxy-126'), ids.S_OK)
+        self.sim.set('hold_clock', 1)
+        self.addCleanup(self.sim.set, 'hold_clock', 0)
+        self.assertEqual(self.held(lambda: self.ask('opxy-126')), ids.S_OK)
 
         def running():
-            code, status = device_jobs.job_status(self.dev)
+            code, status = self.held(lambda: device_jobs.job_status(self.dev))
             return code == ids.S_OK and status['detail'] == 'opxy-126.tfw' and status['steps'] >= 3
 
         self.until(running, 'the import')
@@ -86,16 +89,19 @@ class ImportNow(held.Held):
         self.assertEqual(self.ask('opxy-127'), ids.S_NOT_FOUND)
 
     def test_asked_while_storage_is_open_it_stays_in_the_menu(self):
-        """In the middle of a deleted pack's cleanup, which the import shares files with: those stay."""
+        """In the middle of a deleted pack's cleanup, which the import shares files with: those stay. The clock is
+        held once the cleanup is under way: at the host's pace it can end before the import is asked for."""
         gone = self.deleted_pack()
         self.queued.write_bytes(held.archive(self.wanted))
         self.power_play(startup_ready=True)
         self.sim.set('hold_after', 12)
         self.sim.until(lambda: self.sim.status()['hold_after'] < 0, 'the cleanup', 60000)
+        self.sim.set('hold_clock', 1)
         self.sim.set('hold_after', 0)
         self.assertEqual(self.sim.status()['rw_open'], 1)
-        self.assertEqual(self.ask('opxy-126'), ids.S_OK)
-        self.until(lambda: self.report().get('state') == 0, 'ended')
+        self.assertTrue(gone.exists())
+        self.assertEqual(self.held(lambda: self.ask('opxy-126')), ids.S_OK)
+        self.until(lambda: self.held(self.report).get('state') == 0, 'ended')
         self.assertTrue(gone.exists())
         self.sim.until(lambda: not gone.exists(), 'the rest of the cleanup', 60000)
         self.imported()
@@ -335,18 +341,17 @@ class ImportNow(held.Held):
         self.begin()
         # Meanwhile an OS start, another import and an upload are refused; none of them stops it.
         for mode, name in (1, ''), (2, 'opxy-121'), (4, 'opxy-126'):
-            self.assertEqual(device_jobs.converge(self.dev, mode, name)[0], ids.S_BUSY)
-        self.assertEqual(self.dev.call(ids.CONTINUE)[0], ids.S_BUSY)
-        self.assertEqual(self.dev.call(ids.TFW_PLAN, bytes(4))[0], ids.S_BUSY)
-        self.press(resume.STOP)
+            self.assertEqual(self.held(lambda: device_jobs.converge(self.dev, mode, name))[0], ids.S_BUSY)
+        self.assertEqual(self.held(lambda: self.dev.call(ids.CONTINUE))[0], ids.S_BUSY)
+        self.assertEqual(self.held(lambda: self.dev.call(ids.TFW_PLAN, bytes(4)))[0], ids.S_BUSY)
+        self.held(lambda: self.press(resume.STOP))
+        self.sim.set('hold_clock', 0)
         self.left('Stopped: the next start imports it.')
         self.boot()
         self.entry('opxy-126', self.wanted)
 
     def test_the_menu_a_lost_connection_and_other_uploads_do_not_stop_it(self):
         self.begin()
-        self.sim.set('hold_clock', 1)  # the import doesn't end first on a slow host
-        self.addCleanup(self.sim.set, 'hold_clock', 0)
         self.held(lambda: self.press(*range(10, 16)))
         self.dev.t.close()  # the cable
         self.dev = self.connect(hello=False)
@@ -371,6 +376,7 @@ class ImportNow(held.Held):
         cuts = self.sim.status()['cuts']
         self.sim.set('cut_after', 3)
         self.sim.set('a_slow_ms', 0)
+        self.sim.set('hold_clock', 0)
         self.until(lambda: self.sim.status()['cuts'] > cuts, 'the cut')
         self.until(lambda: self.sim.status()['listening'], 'the restart')
         self.dev = self.connect(startup_ready=True)

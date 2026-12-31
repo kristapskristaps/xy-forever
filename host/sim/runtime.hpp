@@ -2,6 +2,7 @@
 #define XYF_SIM_RUNTIME_HPP
 // Simulator internals shared by host/sim/*.cpp (not included by device code).
 #include <atomic>
+#include <poll.h>
 #include <string>
 #include <stdint.h>
 #include <stddef.h>
@@ -84,6 +85,7 @@ struct Shared {
     // checkpoint written), whether the volume still has none, and the mounts that found it so (on the device: a full
     // scan each, scan_ms MS more of device time here).
     std::atomic<int32_t> rw_open, unsaved, unclean_mounts, scan_ms;
+    std::atomic<int32_t> rw_at_reset; // rw_open as A's last reset found it (the next start may open it again)
     std::atomic<int32_t> object_stats; // stats A answered from a blob's object (its table of blobs)
     std::atomic<int32_t> rw_mounts; // read-write mounts since the simulator started (window opens)
     // Test hook (control "swap PATH"): the next path or query executor on A finds PATH in the stock
@@ -116,6 +118,9 @@ struct Shared {
     std::atomic<uint32_t> turn;
     std::atomic<uint64_t> advance_due, board_due;
     std::atomic<int32_t> board_asked, ended[2];
+    // advance MS reply READ: 1 ms steps, ended once B has sent the host more than the READ bytes it has read
+    // (usb_sent: on this connection). reply_past: READ, -1 none.
+    std::atomic<int64_t> reply_past, usb_sent;
     struct Clock { // under turn
         uint64_t step_ns = 1000000, quiet_ns = 0; // the next step; device time stepped since the last work
         uint64_t outside_ns = 0; // clock_ns at the last news from outside (outside_any: there was one)
@@ -273,6 +278,7 @@ void kick(int which); // work for processor which (it wakes)
 void wake(int which); // processor which or the board (2) looks again
 bool may_sleep(int which); // about to wait on its pipe: false when there is news already
 void awake(int which, bool readable); // after that wait (readable: the pipe has a byte)
+int ready(pollfd* p, int count, int ms); // poll() by select(): POLLIN (also at the end) and POLLOUT
 void active(); // the main thread did something (it is not idle)
 // One pause of a wait on the main thread (B's stock request, a bootloader's wait, a fault's delay): idle
 // meanwhile. bound: the device_cycles() at which the wait ends by itself (the board steps no further), 0
@@ -285,7 +291,8 @@ bool cdc_request(); // B: it took a whole request from the host and has written 
 int cdc_next_fd(); // B: the listener while a client is attached (a new host), else -1
 // Board: answers what the clock has reached and takes a turn of it (its own next event in board_due); returns how long the board may wait for events (ms; -1: until one comes).
 int board_clock();
-void board_advance(int client, int64_t ms); // control "advance MS": answered once the clock is there
+void board_advance(int client, int64_t ms,
+                   int64_t read); // control "advance MS [reply READ]" (read -1: none): answered once the clock is there
 void board_settle(int client); // control "settle": answered once the clock stands still
 void board_idle_wall(); // --idle-wall: idle device time follows the host's (interactive only)
 void board_forget(int client);

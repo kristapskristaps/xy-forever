@@ -96,6 +96,7 @@ void cdc_accept() {
     cdc_close_client("replaced by a new connection");
     client = c;
     ++connections;
+    shared->usb_sent = 0;
     fcntl(client, F_SETFL, O_NONBLOCK);
     const int one = 1;
     setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -112,13 +113,11 @@ int cdc_available() {
     }
     cdc_accept();
     if (client < 0) return 0;
+    char probe;
+    const ssize_t r = recv(client, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
+    if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) cdc_close_client("closed the port");
     int n = 0;
-    if (ioctl(client, FIONREAD, &n) || n < 0) n = 0;
-    if (!n) {
-        char probe;
-        const ssize_t r = recv(client, &probe, 1, MSG_PEEK | MSG_DONTWAIT);
-        if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) cdc_close_client("closed the port");
-    }
+    if (r <= 0 || ioctl(client, FIONREAD, &n) || n < 0) return 0;
     return n;
 }
 int cdc_read(uint8_t* out, uint32_t n) {
@@ -142,6 +141,7 @@ int cdc_write(const uint8_t* data, uint32_t n) {
         xyf_sim::active();
         shared->usb_held = 0;
         shared->usb_asked = 0;
+        shared->usb_sent += sent;
         replied_frames = xy_forever::usb_menu::result.frames;
     }
     if (sent < 0) {

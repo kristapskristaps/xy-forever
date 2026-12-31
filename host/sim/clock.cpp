@@ -4,7 +4,8 @@
 //  - The last processor to be idle steps it (clock_turn(); or the board, after an event of its own), only while both
 //    are: no link message in flight either way, and each
 //    main thread either waits in idle_pause() (B's stock request, a bootloader's wait, the menu loop's pause,
-//    a fault's delay) or has read the clock idle_reads times running with nothing done in between (the
+//    a fault's delay) or has read the clock idle_reads times running (A after a step that
+//    brought it nothing: step_reads) with nothing done in between (the
 //    device's polling loops).
 //  - Even then, only while something is due: a control "advance MS" not yet answered (answered once the
 //    clock is there and both processors are idle again); a board event (a reset delay, a delayed link
@@ -41,6 +42,7 @@
 #include <sched.h>
 #include <stdio.h>
 #include <sys/ioctl.h>
+#include <sys/select.h>
 #include <time.h>
 #include <unistd.h>
 #include <vector>
@@ -48,6 +50,9 @@
 namespace xyf_sim {
 namespace {
 const uint32_t idle_reads = 32; // clock reads with nothing done between them: a polling loop, idle
+// Processor A idle before a clock step that brought it nothing: so many reads tell it is idle again (every step wakes
+// it, and this is most of what a step costs).
+const uint32_t step_reads = 8;
 const uint64_t read_ns = 1000, link_ns = 20000, link_byte_ns = 200; // ~5 MB/s link (docs/hardware/devices.md)
 const uint64_t min_step = 1000000, quiet_limit = 60000000000ull; // 60 s of device time with nothing done: hung
 // A step's most: B's own timers fire at most that late. Waiting away from rest (B's own time-outs, polled) 10 ms;
@@ -56,7 +61,7 @@ const uint64_t max_step = 10000000, max_rest_step = 100000000;
 const uint64_t rest_limit = 1000000000ull; // work at rest runs the clock 1 s past the last news from outside
 uint64_t start_ns = 0; // this processor's clock at its first read (its counter's zero)
 bool started = false;
-uint32_t seen_work = 0, seen_steps = 0, spin = 0;
+uint32_t seen_work = 0, seen_steps = 0, spin = 0, enough = idle_reads;
 bool charging = false;
 int usb_fd = -1, usb_bytes = 0;
 uint32_t usb_conn = 0;
@@ -146,13 +151,36 @@ void block() {
         awake(1, false);
         return;
     }
-    while (::poll(p, 4, -1) < 0 && errno == EINTR) {}
+    while (ready(p, 4, -1) < 0 && errno == EINTR) {}
     awake(1, p[0].revents != 0);
     if (p[1].revents) usb_check(true);
     if (p[2].revents) ++shared->work[1];
     if (p[3].revents) usb_check(false, true);
 }
 uint64_t to_ns(uint64_t cycles) { return start_ns + (cycles - 400000000u) * 5 / 2; }
+}
+
+// ::poll by select(): one poll() call costs macOS four times the instructions, even with nothing to look at.
+int ready(pollfd* p, int count, int ms) {
+    fd_set in, out;
+    FD_ZERO(&in);
+    FD_ZERO(&out);
+    int top = -1;
+    for (int k = 0; k != count; ++k) {
+        p[k].revents = 0;
+        if (p[k].fd < 0) continue;
+        if (p[k].fd >= FD_SETSIZE) crash("fd %d: too high for select", p[k].fd);
+        if (p[k].events & POLLIN) FD_SET(p[k].fd, &in);
+        if (p[k].events & POLLOUT) FD_SET(p[k].fd, &out);
+        if (p[k].fd > top) top = p[k].fd;
+    }
+    timeval limit = {ms / 1000, (ms % 1000) * 1000};
+    const int n = select(top + 1, &in, &out, 0, ms < 0 ? 0 : &limit);
+    if (n > 0)
+        for (int k = 0; k != count; ++k)
+            if (p[k].fd >= 0)
+                p[k].revents = short((FD_ISSET(p[k].fd, &in) ? POLLIN : 0) | (FD_ISSET(p[k].fd, &out) ? POLLOUT : 0));
+    return n;
 }
 
 uint64_t now_us() {
@@ -175,12 +203,13 @@ void cycles(uint32_t& low, uint32_t& high) {
         const uint32_t work = shared->work[role].load(), steps = shared->steps.load();
         if (work != seen_work || steps != seen_steps) {
             charging = charging || work != seen_work; // activity, not a step: busy reads cost time
+            enough = role == 0 && work == seen_work && spin == enough ? step_reads : idle_reads;
             seen_work = work;
             seen_steps = steps;
             spin = 0;
         }
-        if (spin < idle_reads) {
-            if (++spin == idle_reads) {
+        if (spin < enough) {
+            if (++spin == enough) {
                 charging = false;
                 if (role == 0 || !usb_check(false)) publish(work, steps, 0, false);
             } else if (charging) shared->clock_ns += read_ns;
@@ -231,7 +260,7 @@ void cdc_wait(int ms, uint64_t event) { // B's menu loop pause, woken by USB dat
     // the port before it came, so the next pass looks now. Else B rests on unread bytes no step will come for.
     if (seen != told) ms = 0;
     for (const uint64_t until = device_cycles() + uint64_t(ms) * 400000u; device_cycles() < until;) {
-        if (fd >= 0 && ::poll(p, 2, 0) > 0 && usb_check(p[0].revents, p[1].revents)) break; // new, not left unread
+        if (fd >= 0 && ready(p, 2, 0) > 0 && usb_check(p[0].revents, p[1].revents)) break; // new, not left unread
         menu_pause = true;
         idle_pause(event > device_cycles() ? event : 0, true);
         menu_pause = false;
@@ -246,6 +275,7 @@ namespace {
 struct Advance {
     int client;
     uint64_t until;
+    int64_t read; // or until B has sent the host more than this (-1: not asked)
 };
 std::vector<Advance> advances; // control "advance" lines not answered yet
 std::vector<int> settles; // control "settle" lines not answered yet
@@ -277,7 +307,10 @@ Turn clock_turn() {
     // only advance: a test that acts while B waits, so that B's wait never ends at the host's pace.
     const bool hold = shared->hold_clock.load() != 0;
     const uint64_t advance = shared->advance_due.load(), event = shared->board_due.load();
-    if ((advance && advance <= now) || (event && event <= now)) return Turn::board;
+    const int64_t past = shared->reply_past.load();
+    const bool reply = advance && past >= 0;
+    if ((advance && advance <= now) || (reply && shared->usb_sent.load() > past) || (event && event <= now))
+        return Turn::board;
     uint64_t bound = advance && (!event || advance < event) ? advance : event;
     const uint64_t due = hold ? advance : bound; // the nearest time something is due
     // bound: a step goes no further: also a processor's wait's end
@@ -321,6 +354,7 @@ Turn clock_turn() {
     if (!due && !working && (!waited || c.hung)) // nothing is due: the clock stands still
         return shared->board_asked.load() && role >= 0 ? Turn::board : Turn::still;
     uint64_t step = worked ? min_step : c.step_ns;
+    if (reply) step = min_step; // as asked for one at a time
     if (bound && bound - now < step) step = bound - now;
     const uint64_t most = rest ? max_rest_step : max_step;
     c.step_ns = worked ? 2 * min_step : (c.step_ns * 2 < most ? c.step_ns * 2 : most);
@@ -342,8 +376,8 @@ void board_reset_flight(int which) {
         shared->usb_asked = 0;
     } // B's held reply went with it, and the request
 }
-void board_advance(int client, int64_t ms) {
-    advances.push_back({client, shared->clock_ns.load() + uint64_t(ms) * 1000000u});
+void board_advance(int client, int64_t ms, int64_t read) {
+    advances.push_back({client, shared->clock_ns.load() + uint64_t(ms) * 1000000u, read});
 }
 void board_settle(int client) { settles.push_back(client); }
 void board_idle_wall() { idle_wall = true; }
@@ -361,14 +395,19 @@ int board_clock() {
     if (holds || quiescent()) {
         const uint64_t now = shared->clock_ns.load();
         for (size_t i = 0; i < advances.size();)
-            if (holds || advances[i].until <= now) {
+            if (holds || advances[i].until <= now ||
+                (advances[i].read >= 0 && shared->usb_sent.load() > advances[i].read)) {
                 if (write(advances[i].client, "{\"ok\": true}\n", 13) < 0) {}
                 advances.erase(advances.begin() + long(i));
             } else ++i;
     }
     uint64_t next = 0;
-    for (const Advance& a : advances)
+    int64_t past = -1;
+    for (const Advance& a : advances) {
         if (!next || a.until < next) next = a.until;
+        if (a.read >= 0) past = a.read;
+    }
+    shared->reply_past = past;
     shared->advance_due = next;
     const Turn turn = clock_turn();
     const bool up = shared->ring[0].up.load() || shared->ring[1].up.load();
