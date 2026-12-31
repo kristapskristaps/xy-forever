@@ -26,11 +26,12 @@ struct ContentPage {
     ContentRow rows[xpk::max_packs];
     const char* folders[xpk::max_packs]; // rows[i].folder by the scan's index (xpk::duplicate)
     bool gone[xpk::max_packs];           // marked for deletion, by the scan's index (content_rows)
+    const xpk::Pack* follow; // a new reading came: the selected pack in the last one (content_rows, the same pass)
     U32 shown[xmenu::max_packs]; // the menu's row i: actual.packs[shown[i]] (no duplicate)
     const char* names[xmenu::max_packs];
     uint8_t flags[xmenu::max_packs];
-    const char* facts[xmenu::pack_facts_count];
-    char size[16], disk[40], refusal[56];
+    uint32_t kib[xmenu::max_packs]; // the rows' sizes (0: not known yet)
+    char disk[40], refusal[56];
     const char* by_pack[xpk::max_packs]; // rows[i].name by the scan's index (the changes list's names)
     U32 free_kib, short_kib, peek_row, peek_ms, busy_passes, peek_file, kept, kept_next, drops;
     bool scanned, free_known, peeking, failed, stale;
@@ -43,6 +44,7 @@ struct ContentPage {
     InboxFact kept_facts[inbox_slots];
 };
 extern ContentPage content;
+static const char pack_not_saved[] = "Can't save the pack change.";
 __attribute__((always_inline)) inline xpk::Actual& shown_packs() { return content.lists[content.front]; }
 // the page's own change left out on A (waiting): serial file requests answer busy (storage_held), MTP's wait
 // (mtp_prepare), as for a job: A may answer it later than another request's claim waits for the slot.

@@ -1,4 +1,4 @@
-// XY Forever USB service (usb_menu.hpp): the Content page: its rows and scan.
+// XY Forever USB service (usb_menu.hpp): the Sound packs page: its rows and scan.
 #include "menu/usb_menu_pack_list.hpp"
 #include "menu/usb_menu_transport.hpp"
 #include "menu/usb_menu_job_slot.hpp"
@@ -14,7 +14,7 @@ namespace xy_forever { namespace usb_menu {
 // record (bytes=, runs_on=); a .tfw's from the import's admission alone (pack_import_start's peek: the ZIP directory
 // at its tail and the manifest member), in the background. A key's change is a save (mods_io pack_save: on, off or
 // the delete mark), applied by the next boot's plan; the row's on/off and the disk figure follow at once. A pack
-// marked for deletion stays listed, marked, until the next boot deletes it; m4 again (or its Changes row) undoes it.
+// marked for deletion stays listed, marked, until the next boot deletes it; m2 again (or its row on Review) undoes it.
 // one pack is one row, by its folder (the manifest's). A .tfw whose pack is on the device already (imported,
 // unrecorded in content/dlc, or another .tfw's: xpk::duplicate) has no row: the menu removes it quietly when idle.
 // What a .tfw holds is read once: its peek's facts are kept on the device (inbox-packs.json, by the identity its
@@ -81,12 +81,15 @@ bool content_scan(xmenu::State& s) {
     if (code == P::s_busy) return false;
     if (code && ++c.tries < scan_tries) return false; // A may only have been slow: read again, nothing said yet
     c.tries = 0;
+    c.free_known = !system_free(c.free_kib); // the free disk now (storage.space's figure); no wait after the switch:
+                                             // a key in it would find the old rows over the new packs
+    c.follow = s.pack_ready && s.pack_selected < s.pack_count ? &shown_packs().packs[c.shown[s.pack_selected]] : 0;
     c.front ^= 1u;
     xpk::Actual& actual = shown_packs();
     c.scanned = true;
     c.failed = code != 0;
     s.pack_ready = true;
-    s.pack_note = code ? "Can't read the content packs." : 0;
+    s.pack_note = code ? "Can't read the sound packs." : 0;
     if (code) actual.count = 0;
     else xy_forever::mods_io::pack_marks_tidy(actual); // a mark whose pack is gone goes
     for (U32 i = 0; i != xpk::max_packs; ++i) {
@@ -94,7 +97,6 @@ bool content_scan(xmenu::State& s) {
         c.folders[i] = c.rows[i].folder;
     }
     content_carry(c.lists[c.front ^ 1u], actual);
-    c.free_known = !system_free(c.free_kib); // the free disk now (storage.space's figure)
     return true;
 }
 // An imported pack's facts: its manifest (what teenage engineering's sound packs carry) and its record.
@@ -319,24 +321,30 @@ void content_peeked() {
     } else if (same) c.rows[c.peek_row].read = 2;
     menu_log_event("content: read", pack_peek.tfw, ok ? pack_peek.folder : "cannot");
 }
-// "Not enough space for the packs: free 120 MiB."
+// "Not enough space: free 120 MiB more."
 void short_text(U32 short_kib) {
     ContentPage& c = content;
     char size[16];
     xpk::size_text_up(size, short_kib);
-    const char* const parts[3] = {"Not enough space for the packs: free ", size, "."};
+    const char* const parts[3] = {"Not enough space: free ", size, " more."};
     U32 at = 0;
     for (U32 k = 0; k != 3; ++k)
         for (const char* t = parts[k]; *t && at + 1 < sizeof(c.refusal); ++t) c.refusal[at++] = *t;
     c.refusal[at] = 0;
 }
-// The rows as the menu shows them (every pass: a save shows at once), the selected pack's facts, the disk figure.
+// The rows as the menu shows them (every pass: a save shows at once), the disk figure. The selection stays on its pack
+// (gone: the row now there, and a change not saved yet is not made to that one).
 bool content_rows(xmenu::State& s) {
     namespace mi = xy_forever::mods_io;
     ContentPage& c = content;
     xpk::Cost costs[xpk::max_packs];
-    U32 count = 0, n = 0;
+    U32 count = 0, n = 0, at_id = ~0u, at_source = ~0u;
     bool changed = false;
+    const xpk::Pack* const selected = c.follow ? c.follow :
+                                      s.pack_ready && s.pack_selected < s.pack_count ?
+                                                 &shown_packs().packs[c.shown[s.pack_selected]] :
+                                                 0;
+    c.follow = 0;
     for (U32 i = 0; i != shown_packs().count; ++i) {
         const xpk::Pack& p = shown_packs().packs[i];
         c.gone[i] = p.kind != xpk::k_firmware && (mi::pack_marked(p.id) || (p.source[0] && mi::pack_marked(p.source)));
@@ -360,48 +368,54 @@ bool content_rows(xmenu::State& s) {
                                                0) |
                                   (xpk::runs(p) ? 0 : xmenu::pf_unavailable) |
                                   (mi::pack_changing(i) ? xmenu::pf_changes : 0)); // the changes list's row
-        if (c.shown[count] != i || c.flags[count] != f) changed = true;
+        const uint32_t kib = xpk::kib(c.rows[i].bytes);
+        if (c.shown[count] != i || c.flags[count] != f || c.kib[count] != kib) changed = true;
+        c.kib[count] = kib;
         c.shown[count] = i;
         c.flags[count] = f;
         c.names[count] = c.rows[i].name;
+        if (selected && xt::same(selected->id, p.id)) at_id = count;
+        else if (selected && (xt::same(selected->id, p.source) || xt::same(selected->source, p.id)))
+            at_source = count; // imported since
         ++count;
     }
     if (count != s.pack_count || !s.pack_ready || s.pack_failed != c.failed) changed = true;
     s.pack_count = count;
     s.pack_failed = c.failed;
     s.pack_ready = true;
+    const U32 to = at_id != ~0u ? at_id : at_source;
+    if (to != ~0u) {
+        if (s.pack_selected != to) changed = true;
+        s.pack_selected = to;
+    } else if (selected && s.pack_op && s.pack_op != xmenu::pack_op_all) {
+        s.pack_op = xmenu::pack_op_none;
+        s.pack_result = pack_not_saved;
+    }
     if (s.pack_selected >= count) s.pack_selected = count ? count - 1 : 0;
     s.pack_names = c.names;
     s.pack_flags = c.flags;
-    s.pack_facts = c.facts;
-    if (count) { // the selected pack's facts
-        const U32 i = c.shown[s.pack_selected];
-        const ContentRow& r = c.rows[i];
-        if (r.bytes) xpk::size_text(c.size, xpk::kib(r.bytes));
-        else content_copy(c.size, r.read ? "unknown" : "reading...", sizeof(c.size));
-        c.facts[0] = c.size;
-        c.facts[1] = r.version[0] ? r.version : "-";
-        c.facts[2] = r.author[0] ? r.author : "-";
-    }
-    char disk[sizeof(c.disk)]; // "2,087 MiB free" (after the next boot)
+    s.pack_kib = c.kib;
+    char disk[sizeof(c.disk)]; // "1.8 GiB free" (after the next boot), "22 MiB short"
     disk[0] = 0;
     c.refusal[0] = 0;
     c.short_kib = 0;
     if (c.free_known) {
         const uint32_t short_kib = xpk::disk_short(c.free_kib, costs, n);
-        xpk::size_text(disk, xpk::disk_after(c.free_kib, costs, n));
+        if (short_kib) xpk::size_text_up(disk, short_kib);
+        else xpk::size_text(disk, xpk::disk_after(c.free_kib, costs, n));
         c.short_kib = short_kib;
         if (short_kib) short_text(short_kib);
         U32 at = xt::length(disk);
-        for (const char* t = " free"; *t && at + 1 < sizeof(disk); ++t) disk[at++] = *t;
+        for (const char* t = short_kib ? " short" : " free"; *t && at + 1 < sizeof(disk); ++t) disk[at++] = *t;
         disk[at] = 0;
+        if (short_kib && !disk_refusal()) disk[0] = 0; // deleted packs still free space: not known until they are gone
     }
     if (!xt::same(disk, c.disk)) {
         content_copy(c.disk, disk, sizeof(c.disk));
         changed = true;
     }
     s.disk_text = c.disk;
-    s.disk_short = c.refusal[0] != 0;
+    s.disk_short = disk_refusal() != nullptr; // (as m4 is refused)
     return changed;
 }
 }}

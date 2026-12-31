@@ -43,11 +43,44 @@ static inline void add(List& l, uint8_t kind, bool on, uint32_t ref, const char*
     for (; name && name[n] && n + 1 < name_bytes; ++n) r.name[n] = name[n];
     r.name[n] = 0;
 }
+// The list as one word (FNV-1a): whether it changed.
+static inline uint32_t sum(const List& l) {
+    uint32_t h = 2166136261u ^ l.more;
+    for (uint32_t i = 0; i != l.count; ++i) {
+        const Row& r = l.rows[i];
+        h = (h ^ (uint32_t(r.kind) << 24 | uint32_t(r.on) << 16 | r.ref)) * 16777619u;
+        for (uint32_t k = 0; r.name[k]; ++k) h = (h ^ uint8_t(r.name[k])) * 16777619u;
+    }
+    return (h ^ l.count) * 16777619u;
+}
 // The row of kind and ref (0: none). A pack's row: its mark (the next boot changes it).
 static inline const Row* find(const List& l, uint8_t kind, uint32_t ref) {
     for (uint32_t i = 0; i != l.count; ++i)
         if (l.rows[i].kind == kind && l.rows[i].ref == ref) return &l.rows[i];
     return 0;
+}
+// The row at in l, kept while l is made anew (its kind 0: none), and where the same change is then (~0: gone): by kind and
+// name, for a pack's index changes with each reading (of two with one name, the one with its ref).
+static inline void hold(Row& out, const List& l, uint32_t at) {
+    out.kind = 0;
+    if (at >= l.count) return;
+    const Row& r = l.rows[at];
+    out.kind = r.kind;
+    out.ref = r.ref;
+    for (uint32_t k = 0; k != name_bytes; ++k) out.name[k] = r.name[k];
+}
+static inline uint32_t where(const List& l, const Row& was) {
+    uint32_t to = ~0u;
+    for (uint32_t i = 0; was.kind && i != l.count; ++i) {
+        const Row& r = l.rows[i];
+        if (r.kind != was.kind) continue;
+        uint32_t k = 0;
+        while (was.name[k] && r.name[k] == was.name[k]) ++k;
+        if (r.name[k] != was.name[k] && r.kind != k_startup) continue;
+        if (r.ref == was.ref) return i;
+        if (to == ~0u) to = i;
+    }
+    return to;
 }
 // The row's title and its new value as the row shows them (a base row: "firmware", the new base's name).
 static inline const char* title(const Row& r) {
@@ -81,7 +114,7 @@ static inline const char* value(const Row& r) {
 }
 // The pack rows of the boot plan's pack steps (pack_plan.hpp plan()): deletes (deletes true: a pack marked for
 // deletion; a .tfw already imported is tidied, not a change) or on and off (false: a link or an import on, an unlink
-// off). names[i]: pack i's name as the Content page shows it (0 or "": its id).
+// off). names[i]: pack i's name as the Sound packs page shows it (0 or "": its id).
 static inline void add_packs(List& l, const packs::Plan& p, const packs::Actual& a, const char* deleted,
                              uint32_t deleted_n, const char* const* names, bool deletes) {
     for (uint32_t s = 0; s != p.count; ++s) {

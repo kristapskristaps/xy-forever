@@ -243,24 +243,22 @@ bool menu_state(xyf::menu::State& a) {
     if (ch_due || cycles_div1024() - ch_units >= redraw_units) { // at most every redraw_ms, and at once after a change
         ch_due = 0;
         ch_units = cycles_div1024();
+        const bool review = a.screen == xyf::menu::Screen::changes;
+        xch::Row selected, asked; // Review's selection, and the row a key just asked to undo, stay on their change
+        xch::hold(selected, changes_list, a.changes_selected);
+        xch::hold(asked, changes_list, a.entry);
         changes_compute(base, pick_planned(in, act, read, ops));
+        const uint32_t to = xch::where(changes_list, selected);
+        if (to != ~0u) a.changes_selected = to;
+        if (review) a.entry = xch::where(changes_list, asked); // (gone: nothing to undo)
     }
     const xch::List& l = changes_list;
-    bool rows_moved = a.changes_count != xch::total(l) || a.changes_shown != l.count;
-    for (uint32_t i = 0; i != l.count; ++i) {
-        const char* t = xch::title(l.rows[i]);
-        const char* v = xch::value(l.rows[i]);
-        if (l.rows[i].kind == xch::k_mod && l.rows[i].on && usb_menu::open_xy_mods()->held) v = "on, kept off";
-        if (!rows_moved && (!xg::same(t, change_titles[i]) || !xg::same(v, change_values[i]))) rows_moved = true;
-        change_titles[i] = t;
-        change_values[i] = v;
-        change_keeps[i] = xch::keep(l.rows[i]); // (the same for the same title and value)
-    }
-    a.changes_count = xch::total(l);
-    a.changes_shown = l.count;
-    a.change_titles = change_titles;
-    a.change_values = change_values;
-    a.change_keeps = change_keeps;
+    const uint32_t sum = xch::sum(l);
+    const bool rows_moved = a.changes != &l || sum != changes_sum;
+    changes_sum = sum;
+    a.changes = &l;
+    const char* const last = last_startup();
+    a.change_was = last ? &c->items[index_of(last)] : 0;
     if (a.changes_selected >= l.count) a.changes_selected = l.count ? l.count - 1 : 0;
     a.pending = waiting || ops || io.config_error || xch::total(l); // a pack change too, a mod's
     // why a boot is refused, known before any step: the packs to unpack do not fit on the disk (the Content
@@ -269,13 +267,13 @@ bool menu_state(xyf::menu::State& a) {
     a.continue_note = io.config_error;
     char next[sizeof(label)];
     next[0] = 0;
-    if (io.config_error) copy(next, "Can't read the saved settings", sizeof(next));
+    if (io.config_error) copy(next, "Can't read the saved settings.", sizeof(next));
     else if (!base && have) copy(next, "choose a firmware", sizeof(next));
     else if (have || waiting) {
         const uint32_t b = index_of(in.startup);
         xg::Out o = {next, next + sizeof(next) - 1, true};
         xg::put(o, c && b < c->count ? c->items[b].name : "OP-XY"); // the base, as it boots
-        *o.at = 0; // no "(to apply)": the Changes row counts what the next boot changes
+        *o.at = 0;
     }
     a.continue_label = next[0] ? label : 0;
     bool startable = false; // an empty library has nothing to choose
@@ -289,7 +287,7 @@ bool menu_state(xyf::menu::State& a) {
     if (!same_text)
         for (uint32_t i = 0; i != sizeof(label); ++i) label[i] = next[i];
     bool home_moved = false;
-    { // home's values (the base the next boot starts) and its dots, by the list's rows
+    { // home's values (the base the next boot starts) and which the next boot changes, by the list's rows
         const uint32_t b = index_of(a.picked[0] ? a.picked : in.startup); // a click not taken yet stays shown
         const xyf::catalog::Item* firmware = c && b < c->count ? &c->items[b] : 0;
         uint32_t marks = 0;
@@ -299,9 +297,9 @@ bool menu_state(xyf::menu::State& a) {
                      k == xch::k_delete || k == xch::k_pack ? 1u << xyf::menu::item_content :
                      k == xch::k_startup || k == xch::k_base_delete || k == xch::k_base_import ?
                                                               1u << xyf::menu::item_firmware :
-                                                              0u; // other changes: the Changes row
+                                                              0u; // other changes: on Review only
         }
-        uint32_t doomed = 0, deletable = 0; // the Firmware page's delete marks, and the rows m4 can mark
+        uint32_t doomed = 0, deletable = 0; // the Firmware page's delete marks, and the rows m2 can mark
         for (uint32_t i = 0; c && i != c->count && i != 32; ++i) {
             if (pack_marked(c->items[i].id)) doomed |= 1u << i;
             if (!base_kept(i)) deletable |= 1u << i;
@@ -340,11 +338,12 @@ void converge_begin(uint32_t why, uint32_t doubt) {
     r.save = m::save_on;
     r.save_stage = 0;
     r.cancel = 0;
+    r.setup = why == why_adopt;
     r.reading = r.mb = r.fixed = 0;
     r.step_now = r.steps = r.counted = r.plan_now = r.plan_steps = 0;
     r.plan_before = r.plan_weight = r.plan_total = 0;
     r.title = why == why_power_on ? "Checking the saved setup" :
-              why == why_adopt    ? "First start" :
+              why == why_adopt    ? "Setting up XY Forever" :
               why == why_tidy     ? "Checking OP-XY 1.2.1 content" :
               why == why_once     ? "Booting once" :
               why == why_persist  ? "Saving startup firmware" :
@@ -454,7 +453,7 @@ void converge_done() {
     // A save never changes settings: Menu at power-on stays as the user set it.
     if (sv.stage == sv_boot && sv.why == why_persist && sv.stay) { // STOP after commit: a note, the host stops
         sv.failed = 1;
-        copy(sv.reason, "Stopped after saving: check Firmware before booting.", sizeof(sv.reason));
+        copy(sv.reason, "Stopped after saving: check Firmware, then boot.", sizeof(sv.reason));
     }
     sv.ask = sv.stage == sv_boot && sv.why == why_adopt; // the setup ended: its record "done" next
     if (sv.stage == sv_boot || sv.stage == sv_failed) sv.stage = sv_idle;
@@ -522,7 +521,7 @@ uint32_t config_view(ConfigView& v) { return remote_view(v); }
 
 void startup_pick(uint32_t index) {
     const xyf::catalog::Catalog* c = xyf_boot::catalog();
-    if (sv.stage != sv_idle || !c || index >= c->count || pack_marked(c->items[index].id)) return; // m4 undoes it first
+    if (sv.stage != sv_idle || !c || index >= c->count || pack_marked(c->items[index].id)) return; // m2 undoes it first
     copy(startup_next, c->items[index].id, sizeof(startup_next)); // shown at once (config_startup); saved once quiet
     pack_changed();
 }
@@ -600,6 +599,19 @@ uint32_t pack_save(uint32_t what, const char* name, bool found) {
     return s_ok;
 }
 
+const char* undo_all(bool& done) {
+    const char* why = 0;
+    done = false;
+    for (uint32_t i = changes_list.count; i--;) { // the startup firmware last: a delete mark on the earlier one first
+        if (!xch::keep(changes_list.rows[i])) continue;
+        bool one = false;
+        const char* const said = undo_change(i, one);
+        done = done || one;
+        if (!one && said) why = said;
+    }
+    return why;
+}
+
 const char* undo_change(uint32_t row, bool& done) {
     const xch::List& l = changes_list;
     done = false;
@@ -611,7 +623,7 @@ const char* undo_change(uint32_t row, bool& done) {
     case xch::k_delete: {
         const char* const* names = 0;
         const xpk::Actual* a = usb_menu::content_packs(names);
-        if (!a || r.ref >= a->count) return "Content packs: not read yet.";
+        if (!a || r.ref >= a->count) return xyf::menu::note_packs_unread;
         const xpk::Pack& k = a->packs[r.ref];
         uint32_t code = s_ok;
         if (r.kind == xch::k_delete) { // unmarked (by either name): its on or off as saved before
@@ -637,11 +649,12 @@ const char* undo_change(uint32_t row, bool& done) {
         const char* was = last_startup();
         const uint32_t i = was ? index_of(was) : ~0u;
         if (i == ~0u) return "Can't find the earlier firmware.";
-        if (pack_marked(was)) return "It's marked for deletion: undo that first.";
+        if (pack_marked(was)) return xyf::menu::note_marked_first;
         startup_pick(i);
         break;
     }
-    default: return "Nothing to undo: the next boot applies it.";
+    case xch::k_base_import: return xyf::menu::note_import;
+    default: return xyf::menu::note_applies;
     }
     done = true;
     return undo_say(r);

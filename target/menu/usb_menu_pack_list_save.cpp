@@ -1,4 +1,4 @@
-// XY Forever USB service (usb_menu.hpp): the Content page: its save, drops and steps; the inbox.
+// XY Forever USB service (usb_menu.hpp): the Sound packs page: its save, drops and steps; the inbox.
 #include "menu/usb_menu_pack_list_save.hpp"
 #include "menu/usb_menu_transport.hpp"
 #include "menu/usb_menu_files.hpp"
@@ -10,8 +10,8 @@
 #include "menu/usb_menu_pack_plan.hpp"
 #include "menu/usb_menu_pack_list.hpp"
 namespace xy_forever { namespace usb_menu {
-// A key's save (State::pack_op): knob 2's on/off, SHIFT + m3's every pack, m4's delete mark (or its undo: keep, by
-// either name, as the Changes row's undo).
+// A key's save (State::pack_op): m3's on/off, SHIFT + m3's every pack, m2's delete mark (or its undo: keep, by
+// either name, as Review's undo).
 static bool content_save(xmenu::State& s) {
     namespace mi = xy_forever::mods_io;
     ContentPage& c = content;
@@ -53,7 +53,7 @@ static bool content_save(xmenu::State& s) {
                         code == P::s_busy  ? "Busy: try again." :
                     code == P::s_state     ? "No firmware to save it for." :
                     code == P::s_too_large ? "Too many packs to save." :
-                                             "Can't save the pack change.";
+                                             pack_not_saved;
     return true;
 }
 // a .tfw whose pack is on the device already (xpk::duplicate) removed, one per call, as the reading's requests
@@ -146,6 +146,12 @@ bool content_step(xmenu::State& s) {
         c.lists[c.front].count = 0;
     }
     bool changed = false;
+    // A key's change first, on the rows it was made on and whatever page shows now (it holds a boot: key_ui
+    // action_step). Not while A owes an answer (waiting): the first save asks A for the packs.
+    if (s.pack_op && c.scanned && !c.waiting && !xy_forever::mods_io::converging() && content_save(s)) {
+        content_rows(s);
+        changed = true;
+    }
     if (c.peeking && !pack_import_active) { // a .tfw's facts came in (also once the page was left)
         content_peeked();
         changed = true;
@@ -156,9 +162,9 @@ bool content_step(xmenu::State& s) {
         return changed || (c.scanned && content_rows(s));
     }
     // off the page too, the packs are read once (and again after a boot plan ran) for the changes list and the
-    // disk refusal: at home and on Changes, a request at most every 500 ms, never while a plan runs; at once at
+    // disk refusal: at home and on Review, a request at most every 500 ms, never while a plan runs; at once at
     // the end of one that stays in the menu (settling).
-    const bool page = s.screen == xmenu::Screen::content || s.screen == xmenu::Screen::pack;
+    const bool page = s.screen == xmenu::Screen::content;
     if (xy_forever::mods_io::converging() && !xy_forever::mods_io::settling()) {
         c.stale = true;
         return changed;
@@ -227,7 +233,6 @@ bool content_step(xmenu::State& s) {
             }
         }
     }
-    if (page && content_save(s)) changed = true;
     if (content_rows(s)) changed = true;
     return changed;
 }
