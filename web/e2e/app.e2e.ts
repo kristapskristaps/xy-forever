@@ -1314,6 +1314,65 @@ test('from Open-XY with an XY Forever older than the site: its update, then the 
   }
 });
 
+test('only a visitor from Open-XY has links there: they wait while the OP-XY is written to and close the connection first', async () => {
+  test.skip(found.why !== null, 'skipped: see the warning above');
+  const page = await newPage();
+  const held: (() => void)[] = [];
+  let hold = false;
+  const open = new Set<object>();
+  await page.routeWebSocket('**/xyf-relay?*', (socket) => {
+    const server = socket.connectToServer();
+    open.add(socket);
+    socket.onMessage((message) => void (hold ? held.push(() => server.send(message)) : server.send(message)));
+    socket.onClose(() => {
+      open.delete(socket); // (it may be called twice)
+      void server.close();
+    });
+  });
+  const openAtArrival: number[] = [];
+  await page.route('https://open-xy.com/', (route) => {
+    openAtArrival.push(open.size);
+    return route.fulfill({ contentType: 'text/html', body: 'Open-XY' });
+  });
+  await addLoader(true);
+  const home = 'https://open-xy.com/#connect';
+  const named = page.locator('.subtitle').getByRole('link', { name: 'Open-XY' });
+  const link = page.getByRole('main').getByRole('link', { name: 'open-xy.com' });
+  try {
+    // anyone else
+    await page.goto(appUrl());
+    await expect(page.locator('.subtitle')).toContainText('official releases, Open-XY, and your own builds');
+    await expect(named).toHaveCount(0);
+    await page.goto(appUrl(`manage/firmware/?sim=${simPort}`));
+    await expect(page.getByTestId('drop-zone')).toContainText('.ldr', { timeout: 20_000 });
+    await expect(link).toHaveCount(0);
+    await nav(page, 'Mods').click();
+    await expect(page.getByTestId('drop-zone')).toContainText('No mods yet.');
+    await expect(link).toHaveCount(0);
+
+    await page.goto(appUrl('?from=open-xy'));
+    await expect(named).toHaveAttribute('href', home);
+    await page.goto(appUrl(`manage/mods/?from=open-xy&sim=${simPort}`));
+    await expect(link).toHaveAttribute('href', home, { timeout: 20_000 });
+    await nav(page, 'Firmware').click();
+    await expect(page.getByTestId('drop-zone')).toContainText('Get Open-XY and its mods at open-xy.com');
+    await expect(page.getByTestId('link')).toHaveText('Connected');
+    hold = true;
+    await page.locator('[data-firmware=opxy-121] label').first().click(); // saved as the startup firmware
+    await expect(link).toBeDisabled();
+    await expect(link).not.toHaveAttribute('href');
+    hold = false;
+    for (const send of held.splice(0)) send();
+    await expect(link).toBeEnabled();
+    await link.click();
+    await page.waitForURL(home);
+    expect(openAtArrival).toEqual([0]);
+  } finally {
+    await page.close();
+    await removeLoader();
+  }
+});
+
 test('switches Stable to Canary, then offers Stable back at once: the offer follows the running image', async () => {
   const { image, pin: stable } = simRelease();
   const canaryBytes = otherBuild(image);

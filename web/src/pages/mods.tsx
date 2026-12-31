@@ -7,6 +7,7 @@ import { MAX_XYMOD, removeOldMods } from 'xy-forever/app';
 import type { InstalledMods, ModFile } from 'xy-forever';
 import type { OldMods } from 'xy-forever/app';
 import { confirmAction } from '@/app/ask.tsx';
+import { OpenXyLine } from '@/app/back.tsx';
 import { Button } from '@/components/ui/button.tsx';
 import { RadioGroup, RadioGroupPrimitive } from '@/components/ui/radio-group.tsx';
 import {
@@ -249,8 +250,10 @@ export default function ModsPage() {
             text={
               files.length ? 'Drop mods (.xymod) here to add them' : 'No mods yet. Drop some (.xymod) here to add them.'
             }
+            extra={files.length === 0 && <OpenXyLine>Get mods at</OpenXyLine>}
           />
         )}
+        {files.length > 0 && <OpenXyLine className="-mt-4">Get mods at</OpenXyLine>}
         <p role="status" data-testid="mods-status" className="m-0 empty:hidden">
           {done}
         </p>
