@@ -39,13 +39,14 @@ with soft edges.
   x, y at the time t) and its loop's length, in the list in `frame.cpp`.
 - **Both buffers hold the same page:** a moving picture whose buffer holds an older page takes a copy of the other one,
   never a page drawn again, whose marks may be newer.
-- **Pace** (`key_ui_pace.ipp` `moving_pace`): a picture each 1/60 s where nothing else runs; at most every 20 ms while
-  a plan's progress moves and 40 ms while only its lamp pulses. "almost there" keeps 1/60 s over the setup.
+- **Pace** (`key_ui_pace.ipp` `moving_pace`) follows the [panel](#the-refresh-signal) when idle. A plan's progress
+  gets up to 50 updates a second as the bar moves and 30 when only the lamp pulses. "Almost there" keeps its
+  full pace over setup. Progress changes behind it no longer redraw the page.
 - **Only what changed** is drawn and flushed, and a picture with nothing new isn't sent.
 - **The USB and MTP marks** blink about four times a second while a computer works: they are drawn over the page
   (`host_marks`), never the whole page for them.
-- **While a computer sends or reads files** (`files_moving`) its speed comes first: a picture of dots then has at most 20
-  steps a second, a progress or a held key's bar one every 100 ms.
+- **While a computer sends or reads files** (`files_moving`), animations get up to 30 updates a second within
+  the time budget below. The tutorial keeps its full pace.
 
 ### What runs under a moving screen
 
@@ -54,14 +55,17 @@ The work goes first (`key_ui_pace.ipp`; `operation` says when something runs):
 - **All pictures together get 2 percent of its time**, plus 5 ms saved up before it: drawing, flushing, sending, and
   0.2 ms a picture for the memory the transfer reads. The next one waits until that is earned, so the pace falls by
   itself. A changed screen (a key, the next step) may go 10 ms into debt, which the moving pictures then wait for.
+- **The tutorial is outside the limit** while visible. Its keys and PLAY bar take priority even over transfers and imports.
 - **"almost there" is outside the limit** (`picture_first`): its owner is on the way to the computer, and nobody waits
   for the setup. Once a computer says hello, or sends or reads files, the limit is back, with no debt.
-- **Nothing in it waits for the display.** While a picture is being sent the next one is left out. Exceptions: the
+- **While a picture is being sent the next one is left out.**
+  The exceptions that wait for a transfer to finish are the
   crash and fault screens, a start's screens, the last picture before a boot, and a question's first picture and the
   first one after its answer. A press answers it only from 400 ms after its picture is on the display (`gate_ms`),
   and until it is answered no key or knob reaches the page beneath.
-- **Waits come first:** in the middle of B's own work a picture comes up to 20 ms later, so that B's next wait for A
-  takes it. A loop that asks for pictures (`job_frame`) looks only every 2 ms.
+- **Waits come first.** During work the faster rates can give B another 20 ms to reach a wait for A.
+  A loop that asks for pictures (`job_frame`) looks every 2 ms, or every 0.25 ms during "almost there" and the
+  tutorial's PLAY hold. Serial bursts give the tutorial and moving pages turns between requests.
 
 | Screen | What can run | Where the pictures come from |
 |---|---|---|
@@ -70,29 +74,12 @@ The work goes first (`key_ui_pace.ipp`; `operation` says when something runs):
 | "almost there" | the first start's setup; a computer connecting | the menu loop, B's waits for A |
 | the empty pages, the USB question | reading the packs, a computer's requests and transfers, saves | the menu loop, B's waits for A |
 | the hold on Uninstall | reading the packs, a save of settings, the menu log's write | the menu loop, B's waits for A |
-| the tutorial: PLAY held | a computer's requests and transfers; a firmware's import a computer asked for (within the limit); its own practice needs no storage | the menu loop, B's waits for A, the import's checkpoints |
+| the tutorial: PLAY held | a computer's requests and transfers; a firmware's import a computer asked for; its own practice needs no storage | the menu loop, B's waits for A, the import's checkpoints |
 | screen saver | the same as on the empty pages; a job, a plan or a computer's request ends it | the menu loop only |
 
 A works on a memory of its own, so a picture slows it only where it waits for B.
 
-Measured on the OP-XY (medians; an 8 MiB pack, files of 4 and 16 MiB under "almost there"), against nothing moving:
-
-| Work | With the limit | At full pace without it |
-|---|---|---|
-| the import step of a pack | +0.2 %, 24 pictures a second | +1.0 %, 56 a second |
-| a file to the OP-XY, serial / MTP | -0.2 % / -0.2 % speed, 17 a second | -3.1 % / -3.0 %, 41 a second |
-| a file from it, serial / MTP | +0.5 % / -0.2 % | -0.9 % / -2.9 % |
-
-"almost there" over a whole first setup: 33 to 48 pictures a second by step, a look at most every 25 ms. With the limit it had 5 to
-28, with gaps up to 0.7 s. The setup took 95, 99 and 103 s, not 94 (twice).
-
-A picture of dots takes 0.2 to 0.4 ms to draw and flush, a whole screen up to 6 ms. With nothing else running, in
-pictures a second: the heartbeat, "no sound packs" and PLAY held in the tutorial 60, the screen saver about 53, "no firmware" 47, "almost there" 43,
-"no mods" 40, the USB question 23 (none while nothing in them changes). Not measured: "checking storage" during a full
-scan.
-
-A single answer from A sometimes takes 0.7 to 1 s, or eight in a row 70 ms each, with moving and still screens alike (3 of
-60 files each): compare medians.
+[Display timings](display-timings.md) give the measured frame rates and the cost to transfers and imports.
 
 ## The refresh signal
 
@@ -101,7 +88,9 @@ A single answer from A sometimes takes 0.7 to 1 s, or eight in a row 70 ms each,
 - The stock callback on it (`889efc3a`) never runs on a normal boot because it is never registered: `889ef580` does
   that only with argument 1, and a normal boot passes 0. The same block installs the DMA-done handler, so
   `smc_dma_active` stays 1. The held dev menu passes 1.
-- **In step with the display** (`XYF_DISPLAY_SYNC`, `display_sync.hpp`): a transfer started while the pin is high stays
-  ahead of the refresh, so no picture tears. The pin is polled (`0x2004000c` bit 7, through `smmr.hpp`), nothing is
-  written, a wait ends after 20 ms, and four misses in a row end the waiting until the next start. Off in the product
-  until [its test](../operating/paces.md#the-refresh-signal) has run on an OP-XY.
+- **Full-rate motion** (`XYF_DISPLAY_SYNC`, `display_sync.hpp`) aims to start the transfer on the pulse. This includes
+  PLAY over an import, "almost there" over setup, and holds, dots and the screen saver when idle. B checks the
+  input enable (`0x20040024` bit 7) and polls the pin (`0x2004000c` bit 7) as in the [panel test](../operating/paces.md#the-refresh-signal).
+  A new screen or hold can wait up to 18 ms for the rising edge. Later frames have 18 ms from the previous one,
+  drawing and work included. A late frame goes out immediately. A disabled input or four missed pulses switch
+  to the menu clock. A new screen or hold can retry a pin that worked before.

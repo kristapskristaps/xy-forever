@@ -1,11 +1,11 @@
-// Part of frame.cpp: the pictures made of dots, 59 x 11 of them (picture_done: 59 x 8), 8 px apart. A dot never leaves the
+// Part of frame.cpp: the pictures made of dots, 59 x 11 of them, 8 px apart. A dot never leaves the
 // grid nor changes its shape: what moves is the light, dots fade in and out where they are.
 //
 // A picture that moves is a function here, "how bright is this dot at t ms into the loop", and its loop's length: a new one
 // is a line in moving_dot and one in loop_ms (in the order of Picture). A page drawn with it then moves by itself.
 // Light is of 256. Whole numbers only: B links no libgcc, so there is no division either.
 namespace {
-const int across = 59, down = 11, done_down = 8, picture_top = 42; // done_down: picture_done's rows
+const int across = 59, down = 11, picture_top = 42;
 struct Dot {
     int x, y, u, v; // u, v: how far from the middle
     int own; // the picture's light there at rest (0: only the grid's)
@@ -35,9 +35,10 @@ int still_dot(Picture p, const Dot& d) {
     if (p == picture_usb || p == picture_ask) return share(uint32_t(usb_dot(d, p == picture_usb ? 36 : 47)));
     if (p == picture_wait) return 0; // (its light: the trace)
     if (p == picture_same) return d.v == 2 && d.u <= 6 ? share(63) : 0;
-    if (p == picture_done) { // two strokes, each two dots wide
+    if (p == picture_done) { // two strokes through 24, 6 and 27, 9 and 35, 1 and the dots right beside them
         const int down_ = d.x - d.y, up = d.x + d.y;
-        return d.y >= 1 && d.y <= 6 && (d.x < 28 ? d.x >= 25 && (down_ == 21 || down_ == 22) : up == 33 || up == 34) ?
+        return (up >= 30 && up <= 36 && down_ >= 17 && down_ <= 19) ||
+                       (down_ >= 18 && down_ <= 34 && up >= 35 && up <= 37) ?
                    share(63) :
                    0;
     }
@@ -104,16 +105,16 @@ int knock_dot(const Dot& d, int t) {
     return w;
 }
 // No sound packs: the wave plays. Every second column is a bar, its height two slow waves of different lengths (1.3 s and
-// 0.83 s); its end fades with the height, so it moves softly.
-int wave_dot(const Dot& d, uint32_t t) {
+// 0.83 s); its end fades with the height, so it moves softly. Keeping this per-column work out of the
+// per-dot loop also keeps draw_dots smaller on Blackfin.
+__attribute__((noinline)) int wave_height(const Dot& d, uint32_t t) {
     const uint8_t* const column = picture_dots + d.u; // (picture_packs is the first)
-    if (d.u & 1 || !share(column[0])) return still;
+    if (d.u & 1 || !(column[0] & 63u)) return still;
     int tall = 5;
-    while (tall && !share(column[tall * 30])) --tall;
+    while (tall && !(column[tall * 30] & 63u)) --tall;
     const uint32_t x = uint32_t(d.x);
     const int waves = sine((t * 51622u >> 16) - (x * 3855u >> 6)) + sine((t * 80853u >> 16) + (x * 7282u >> 6));
-    const int in = ((tall * 256 + 154) * (2560 + 3 * waves) >> 12) + 154 - d.v * 256; // how far the bar is into the dot
-    return share(column[0]) * most(least(in, 256), 0) >> 8;
+    return ((tall * 256 + 154) * (2560 + 3 * waves) >> 12) + 154;
 }
 // No firmware: light runs down the chip's legs into it, one leg after the other; its middle fills and empties again.
 int chip_dot(const Dot& d, int t) {
@@ -162,11 +163,10 @@ int heart_dot(const Dot& dot, int t) {
 }
 
 const uint16_t loop_ms[picture_wrong] = {0, 3200, 3600, 4200, 3000, 1900}; // (0: none, its waves run on)
-int moving_dot(Picture p, const Dot& d,
-               uint32_t t) { // (calls, not pointers: the build refuses a call through a register)
-    const int in = int(t);
-    return p == picture_packs    ? wave_dot(d, t) :
-           p == picture_mods     ? tile_dot(d, in) :
+int moving_dot(Picture p, const Dot& d, int in, int bar) {
+    // A wave has one height per column. Only its overlap with the dot depends on the row.
+    if (p == picture_packs) return share(picture_dots[d.u]) * most(least(bar - d.v * 256, 256), 0) >> 8;
+    return p == picture_mods     ? tile_dot(d, in) :
            p == picture_firmware ? chip_dot(d, in) :
            p == picture_usb      ? signal_dot(d, in) :
            p == picture_ask      ? knock_dot(d, in) :
@@ -178,12 +178,15 @@ int middle_of(int x, int y, int top) { return (width - 9 - x * 8) * column_strid
 Span draw_dots(uint16_t* fb, Picture p, int top, bool whole, uint32_t ms) {
     Span span = nothing;
     Dot d;
-    for (d.x = 0; d.x != across; ++d.x)
-        for (d.y = 0; d.y != (p == picture_done ? done_down : down); ++d.y) {
-            d.u = d.x < 29 ? 29 - d.x : d.x - 29;
+    for (d.x = 0; d.x != across; ++d.x) {
+        d.u = d.x < 29 ? 29 - d.x : d.x - 29;
+        const int bar = !whole && p == picture_packs ? wave_height(d, ms) : 0;
+        if (bar == still) continue;
+        const int grid = share(picture_rest[d.u]);
+        for (d.y = 0; d.y != down; ++d.y) {
             d.v = d.y < 5 ? 5 - d.y : d.y - 5;
             d.own = still_dot(p, d);
-            const int grid = share(picture_rest[d.u]), w = whole ? still : moving_dot(p, d, ms);
+            const int w = whole ? still : moving_dot(p, d, int(ms), bar);
             Color fg = tone::fg, c;
             int a = whole ? d.own : 0;
             if (w == still) {
@@ -196,15 +199,16 @@ Span draw_dots(uint16_t* fb, Picture p, int top, bool whole, uint32_t ms) {
                     }
                 }
             }
-            if (w > grid)
-                c = Color((uint32_t(w * 30 + 128) >> 8) * 0x0841u); // a grey of the display's: a fade keeps its tone
-            else c = blend_at(black, fg, uint32_t(most(a, grid)));
+            // Use all six green bits of RGB565. Rounding every channel to five bits halved the steps
+            // of a slow fade, most visibly on the computer button on "almost there".
+            c = blend_at(black, fg, uint32_t(most(w, most(a, grid))));
             const int x = 6 + d.x * 8, y = top + d.y * 8;
             if (fb[middle_of(d.x, d.y, top)] == c) continue;
             fill(fb, x + 1, y, 2, 4, c);
             fill(fb, x, y + 1, 4, 2, c);
             span.dots[d.x >> 5] |= 1u << (d.x & 31);
         }
+    }
     return span;
 }
 }
@@ -219,10 +223,11 @@ bool moves() { return moving < picture_wrong; }
 
 gfx::Span light(uint16_t* fb, uint32_t ms) {
     if (!moves()) return gfx::nothing;
-    if (const uint32_t loop = loop_ms[moving]) {
-        while (ms >= loop * 1024) ms -= loop * 1024;
-        while (ms >= loop) ms -= loop;
-    }
+    const uint32_t loop = loop_ms[moving];
+    // Remove whole loops in groups of 65536, 4096, 256, 16 and 1. The period fits in 16 bits,
+    // so the first shift fits. At 1900 ms (the shortest loop), at most 34 + 4 * 15 subtractions.
+    for (uint32_t chunk = loop << 16; chunk && ms >= loop; chunk >>= 4)
+        while (ms >= chunk) ms -= chunk;
     return draw_dots(fb, moving, moving_top, false, ms);
 }
 

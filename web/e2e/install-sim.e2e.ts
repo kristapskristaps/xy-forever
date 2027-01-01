@@ -122,9 +122,11 @@ async function open(
     arrive?: string;
     /** The protocol its release speaks: before 1.60 it has no tutorial. */
     protocol?: string;
+    /** The site offers a Canary build too: these bytes. */
+    canary?: Buffer;
   } = {},
 ): Promise<Page> {
-  const { computer = 'Mac', bytes = IMAGE, visible, prepare, arrive, protocol = '1.60' } = options;
+  const { computer = 'Mac', bytes = IMAGE, visible, prepare, arrive, protocol = '1.60', canary } = options;
   const base = process.env['XYF_E2E_URL']!.slice(0, -1); // the run's dev server (playwright.config.ts webServer), no trailing /
   const pin = {
     schema: 1,
@@ -142,6 +144,16 @@ async function open(
   await page.route('**/release/os.ldr', (route) =>
     route.fulfill({ contentType: 'application/octet-stream', body: bytes }),
   );
+  if (canary) {
+    const sha256 = createHash('sha256').update(canary).digest('hex');
+    const offered = { ...pin, image: sha256.slice(0, 8), sha256, bytes: canary.length, channel: 'canary' };
+    await page.route('**/canary/release.json', (route) =>
+      route.fulfill({ json: { ...offered, commit: 'a'.repeat(40), date: '2026-01-01T00:00:00Z' } }),
+    );
+    await page.route('**/canary/os.ldr', (route) =>
+      route.fulfill({ contentType: 'application/octet-stream', body: canary }),
+    );
+  }
   if (visible)
     await page.route(relay.replace(/^ws/, 'http') + '/status', (route) =>
       visible()
@@ -199,7 +211,7 @@ const SEEN = /^I (already )?see “3\. dev menu”$/,
   WRITTEN = 'It says “firmware written ok!”',
   SKIP_NEWER = 'Skip 1.2.6';
 type Fakes = {
-  usb: { reads: string[]; leave(): void };
+  usb: { find: (p: string) => { data: Uint8Array } | undefined; reads: string[]; leave(): void };
   serial: {
     takenElsewhere: boolean;
     requestPort: () => Promise<never>;
@@ -267,12 +279,16 @@ async function turn(sim: SimInfo, knob: number, rows: number): Promise<void> {
     await control(sim.control, 'advance 300');
   }
 }
-/** The tutorial's pages the OP-XY went through ("2 step 1": tutorial.hpp Page), from the simulator's log. */
+/** The tutorial's pages the OP-XY went through ("2 step 2": tutorial.hpp Page), from the simulator's log. */
 const lessons = (sim: SimInfo): string[] =>
   [...readFileSync(join(sim.root, '../sim.log'), 'utf8').matchAll(/tutorial: page (.*)/g)].map((m) => m[1]!);
 /** Taken on the OP-XY, from the offer to its last page. */
 async function takeTutorial(sim: SimInfo): Promise<void> {
   await key(sim, M4);
+  await control(sim.control, `realkey ${PLAY} 1`);
+  await until('the logo', () => lessons(sim).at(-1) === '4 step 1');
+  await control(sim.control, `realkey ${PLAY} 0`);
+  await until('the practice Home', () => lessons(sim).at(-1) === '2 step 2');
   await turn(sim, 1, 2);
   await turn(sim, 1, -2);
   await turn(sim, 2, 1);
@@ -281,10 +297,7 @@ async function takeTutorial(sim: SimInfo): Promise<void> {
   await turn(sim, 1, 1);
   await key(sim, M2);
   await key(sim, M4);
-  await until('the page about PLAY', () => lessons(sim).at(-1) === '4 step 10');
-  await control(sim.control, `realkey ${PLAY} 1`);
-  await until('the last page', () => lessons(sim).at(-1)!.startsWith('5 '));
-  await control(sim.control, `realkey ${PLAY} 0`);
+  await until('the last page', () => lessons(sim).at(-1) === '5 step 10');
 }
 
 /** XY Forever was already there: the page switched to Manage's Device page by itself, connected, no installed notice. */
@@ -738,22 +751,32 @@ async function backToOpenXy(page: Page, home: string): Promise<void> {
   expect(await page.evaluate(() => localStorage.getItem('ports-open'))).toBe('0');
 }
 
-test('from Open-XY: installs, does the tutorial, through a reload at each, and continues to Open-XY', async () => {
+test("from Open-XY's beta: installs the canary, does the tutorial, through a reload at each, and continues there", async () => {
   test.skip(why !== null, 'skipped: see the warning above');
   const sim = await powerOn('stock');
   let visible = false;
-  const page = await open(running!.relay.url, false, { visible: () => visible, arrive: '/install/?from=open-xy' });
+  const canary = Buffer.from(IMAGE.map((b) => b ^ 0x5a));
+  const arrive = '/install/?from=open-xy-beta';
+  const page = await open(running!.relay.url, false, { visible: () => visible, arrive, canary });
+  const identity = page.getByTestId('release-identity');
   await expect(page.getByTestId('from')).toHaveText(
     'Once it’s installed, you’ll go back to Open-XY to pick your instruments and effects.',
   );
   await expect(page.getByRole('button', { name: 'Connect device' })).toHaveCount(0);
+  await press(page, 'Install the canary build instead');
+  await expect(identity).toHaveText('XY Forever 0.1.0 (canary build)');
+  await page.reload(); // the choice, before the copy
+  await expect(identity).toHaveText('XY Forever 0.1.0 (canary build)');
   await press(page, SEEN);
   await press(page, 'Copy XY Forever');
   await stepIs(page, 3, 'now');
+  const copied = await fakes(page, (f) => [...f.usb.find('os.ldr')!.data]);
+  expect(Buffer.from(copied).equals(canary)).toBe(true);
   await press(page, WRITTEN);
   await page.reload();
   await stepIs(page, 4, 'now');
   await expect(page.getByTestId('from')).toBeVisible();
+  await expect(identity).toHaveText('XY Forever 0.1.0 (canary build)');
   visible = true;
   await until('the menu', () => listening(sim));
   await setupDone(sim); // connected late, the setup done: the tutorial, still offered
@@ -769,7 +792,7 @@ test('from Open-XY: installs, does the tutorial, through a reload at each, and c
   const dialog = page.getByTestId('installed');
   await expect(dialog).toContainText('XY Forever is installed');
   await expect(dialog).toContainText('on and connected');
-  await backToOpenXy(page, 'https://open-xy.com/#connect');
+  await backToOpenXy(page, 'https://beta.open-xy.com/install#connect');
   await page.close();
 });
 
@@ -777,15 +800,15 @@ test('from Open-XY with XY Forever there already: straight to the way back, also
   test.skip(why !== null, 'skipped: see the warning above');
   const sim = await powerOn('stock');
   await setupDone(sim);
-  const page = await open(running!.relay.url, true, { arrive: '/install/?from=open-xy-beta' });
+  const page = await open(running!.relay.url, true, { arrive: '/install/?from=open-xy' });
   const dialog = page.getByTestId('ready');
   await expect(dialog).toContainText('XY Forever is already installed');
   await press(page, 'Manage device with XY Forever');
   await foundInstalled(page);
   await expect(page.getByRole('button', { name: 'Back to Open-XY' })).toBeVisible();
-  await page.goto(`${process.env['XYF_E2E_URL']}install/?from=open-xy-beta`); // sent here again: found without a click
+  await page.goto(`${process.env['XYF_E2E_URL']}install/?from=open-xy`); // sent here again: found without a click
   await expect(dialog).toBeVisible();
-  await backToOpenXy(page, 'https://beta.open-xy.com/install#connect');
+  await backToOpenXy(page, 'https://open-xy.com/#connect');
   await page.close();
 });
 
@@ -1028,7 +1051,7 @@ test('OP-XY 1.2.6 chosen during the setup is added behind the tutorial, which go
   await untilPage(page, 'the import', () => unpacks(page));
   await key(sim, M4);
   await untilPage(page, 'the tutorial', () => step(page, 6).getByText('The tutorial is running').isVisible());
-  expect(lessons(sim).at(-1)).toBe('2 step 1');
+  expect(lessons(sim).at(-1)).toBe('3 step 1');
   await press(page, 'Skip the tutorial');
   await expect(page.getByRole('button', { name: 'Skip the tutorial' })).toHaveCount(0);
   await newerIs(page, 'adding');

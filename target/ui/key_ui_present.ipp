@@ -23,9 +23,6 @@ Drawn drawn_in[2] XYF_DATA = {};
 uint32_t page_now XYF_DATA = 0; // counts the pictures that are not a moving screen's next one
 volatile uint32_t shown XYF_DATA = 0; // the buffer sent last
 volatile uint32_t frame_sending XYF_DATA = 0; // a picture's DMA was started (B only)
-#if defined(XYF_DISPLAY_SYNC)
-xyf::display_sync::State sync_state XYF_DATA = {};
-#endif
 
 // (key_ui.hpp Frames): one sample into last/min/max (min 0: no sample yet).
 void sample(uint32_t value, uint32_t& last, uint32_t& low, uint32_t& high) {
@@ -89,8 +86,22 @@ void present(Picture picture) {
     }
     if (span.to >= span.from) flush_columns(to, span.from, span.to);
     const uint32_t drawn = cycles_div1024();
+#if defined(XYF_DISPLAY_SYNC)
+    const bool hold = (kind == xyf::screen::tutorial && lesson_moves()) || (kind == xyf::screen::menu && app.hold);
+    const bool animate = !last && !asks && (hold || xyf::ui::moves() || kind == xyf::screen::saver);
+    const bool first = before.kind != uint32_t(kind) || (hold && !before.hold.on);
+    if (animate && first) xyf::display_sync::begin(sync_state);
+    const bool align = animate && panel_pace();
+    if (align && !sync_pin.enabled()) sync_state.misses = xyf::display_sync::give_up;
+#else
+    const bool align = false;
+#endif
     if ((d.mods.drawn && before.mods.drawn && xyf::mods::same(d.mods, before.mods)) || same) {
-        presented_at = drawn; // check again at the normal frame rate
+#if defined(XYF_DISPLAY_SYNC)
+        // A fade can stay on one shade for several refreshes. Keep its phase even without a transfer.
+        if (align) xyf::display_sync::align(sync_state, sync_pin, false, presented_at);
+#endif
+        presented_at = align ? cycles_div1024() : drawn; // check again at the normal frame rate
         presenting = 0;
         picture_paid(drawn - entry, false);
         return;
@@ -105,9 +116,8 @@ void present(Picture picture) {
         clear_busy();
         r.present_skips += 0x10000u;
     }
-#if defined(XYF_DISPLAY_SYNC) // in the display's pause, unless that is no refresh (too soon after the last one)
-    if (moving && !operation())
-        while (xyf::display_sync::wait(sync_state, sync_pin) && cycles_div1024() - presented_at < sync_least) {}
+#if defined(XYF_DISPLAY_SYNC)
+    if (align) xyf::display_sync::align(sync_state, sync_pin, first, presented_at);
 #endif
     const uint32_t ready = cycles_div1024();
     frame_sending = 1;
@@ -122,7 +132,7 @@ void present(Picture picture) {
     }
     // A moving screen's pictures keep the display's rhythm: a little late once, the next one is not late too.
     const uint32_t apart = sent - presented_at;
-    presented_at = moving && apart > xyf::motion::tick && apart < xyf::motion::tick + 800u ?
+    presented_at = moving && !align && apart > xyf::motion::tick && apart < xyf::motion::tick + 800u ?
                        presented_at + xyf::motion::tick :
                        sent;
     presenting = 0;

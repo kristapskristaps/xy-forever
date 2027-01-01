@@ -281,6 +281,7 @@ export type Reply<Ok, Err> =
 type Values = { readonly [name: string]: Value | undefined };
 
 const textEncoder = new TextEncoder();
+const terminator = new Uint8Array(1);
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 
 export function u32(bytes: Uint8Array, at: number): number {
@@ -346,15 +347,16 @@ export function pack(layout: Layout, values: Values): Uint8Array {
       putUint(part, 0, value, size);
     } else if (f.type === 'cstr' || f.type === 'text') {
       if (typeof value !== 'string') throw new TypeError(`${f.name}: not a string`);
-      const text = encodeText(f, value);
-      part = f.type === 'cstr' ? concat([text, new Uint8Array(1)]) : text;
+      part = encodeText(f, value);
     } else {
       if (!(value instanceof Uint8Array)) throw new TypeError(`${f.name}: not a Uint8Array`);
       if (f.type === 'bytes' && value.length !== f.bytes) throw new RangeError(`${f.name}: ${value.length} bytes, not ${f.bytes}`);
       part = value;
     }
-    if (f.maxBytes !== null && part.length > f.maxBytes) throw new RangeError(`${f.name}: above ${f.maxBytes} bytes`);
+    const terminated = f.type === 'cstr';
+    if (f.maxBytes !== null && part.length + (terminated ? 1 : 0) > f.maxBytes) throw new RangeError(`${f.name}: above ${f.maxBytes} bytes`);
     parts.push(part);
+    if (terminated) parts.push(terminator);
   }
   const out = concat(parts);
   if (out.length > MAX_PAYLOAD) throw new RangeError('payload above max_payload');
@@ -516,14 +518,28 @@ export class FrameParser {
     this.have -= n;
   }
 
+  // Scan for the next XF after the rejected byte and keep a trailing X for the next read.
+  private resync(badCrc: boolean): void {
+    let n = 1;
+    for (; n < this.have; n++) {
+      if (this.buffer[n] === 0x58 && (n + 1 === this.have || this.buffer[n + 1] === 0x46)) break;
+    }
+    // A CRC failure already accounts for the first byte.
+    this.dropped += badCrc ? n - 1 : n;
+    if (badCrc) this.badCrc++;
+    this.drop(n);
+  }
+
   private settle(): Frame | null {
     const b = this.buffer;
     for (;;) {
-      if (this.have >= 1 && b[0] !== 0x58) { this.drop(1); this.dropped++; continue; }
-      if (this.have >= 2 && b[1] !== 0x46) { this.drop(1); this.dropped++; continue; }
+      if ((this.have && b[0] !== 0x58) || (this.have > 1 && b[1] !== 0x46)) {
+        this.resync(false);
+        continue;
+      }
       if (this.have < HEADER_BYTES) return null;
       const length = u32(b, 4);
-      if (length > MAX_PAYLOAD) { this.drop(1); this.dropped++; continue; }
+      if (length > MAX_PAYLOAD) { this.resync(false); continue; }
       const total = HEADER_BYTES + length + TRAILER_BYTES;
       if (this.have < total) return null;
       if (u32(b, total - TRAILER_BYTES) === crc32(b.subarray(0, total - TRAILER_BYTES))) {
@@ -531,8 +547,7 @@ export class FrameParser {
         this.drop(total);
         return frame;
       }
-      this.badCrc++;
-      this.drop(1);
+      this.resync(true);
     }
   }
 }

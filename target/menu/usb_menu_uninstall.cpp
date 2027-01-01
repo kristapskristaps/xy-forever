@@ -1,5 +1,6 @@
 // XY Forever USB service (usb_menu.hpp): The uninstall.
 #include "menu/usb_menu_uninstall.hpp"
+#include "platform/decimal.hpp"
 #include "menu/usb_menu_transport.hpp"
 #include "menu/usb_menu_job_slot.hpp"
 #include "menu/usb_menu_pack_list.hpp"
@@ -25,7 +26,7 @@ struct RestoreChoice {
     uint8_t sha[32];
     char label[96];
 };
-static RestoreChoice choice XYF_DATA = {};
+static RestoreChoice choice XYF_BOOT_ZERO = {};
 U32 uninstall_choice(U32 id) {
     if (id != choice.job) return 0;
     if (uninstall_active()) return 1;
@@ -35,7 +36,7 @@ U32 uninstall_choice(U32 id) {
     return choice.target == 2 ? 3u : choice.target == 3 ? 5u : 4u;
 }
 
-UninstallJob uninstall_job XYF_DATA = {};
+UninstallJob uninstall_job XYF_BOOT_ZERO = {};
 // The whole check found less than names and sizes promised: until one finds everything, each preview is a whole check.
 static bool look_doubted XYF_DATA = false;
 constexpr char root_image_path[] = "/yaffs2/os.ldr", open_xy_folder[] = "/yaffs2/open-xy";
@@ -69,7 +70,7 @@ static const char* named(UninstallJob& u, const char* head, const char* tail = "
 // A complete restore lacks restore_short bytes: "Free 62.4 MiB for stock files".
 static const char* space_detail(UninstallJob& u) {
     char size[16];
-    xyf::packs::size_text_up(size, xyf::packs::kib(restore_short));
+    xyf::size_text_up(size, xyf::packs::kib(restore_short));
     char* const out = u.said[u.said_at ^= 1u];
     join(out, "Free ", size, " for stock files");
     return out;
@@ -102,7 +103,7 @@ static void uninstall_says(UninstallJob& u, U32 code) {
         u.said_next = "Turn the OP-XY off and on, then uninstall.";
     } else if (code == P::s_too_large) {
         char size[16];
-        xyf::packs::size_text_up(size, xyf::packs::kib(restore_short));
+        xyf::size_text_up(size, xyf::packs::kib(restore_short));
         join(u.end, "Not enough space: free ", size, ".");
         u.said_end = u.end;
     } else if (content_unfinished()) {

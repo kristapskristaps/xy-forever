@@ -25,8 +25,8 @@ from xyf_dev.host import xyf_host
 @unittest.skipIf(packs.UNAVAILABLE, packs.UNAVAILABLE)
 class ImportNow(held.Held):
     until, report, key = (getattr(resume.ImportStopResume, name) for name in ('until', 'report', 'key'))
-    acts, at, open_settings, turn = (
-        getattr(tutorial.Tutorial, name) for name in ('acts', 'at', 'open_settings', 'turn')
+    acts, at, hold_play, open_settings, turn, wait = (
+        getattr(tutorial.Tutorial, name) for name in ('acts', 'at', 'hold_play', 'open_settings', 'turn', 'wait')
     )
     shown = adopt.AdoptBase.shown
 
@@ -358,10 +358,7 @@ class ImportNow(held.Held):
         self.assertEqual(self.ask('opxy-126'), ids.S_OK)
         for act in self.acts():
             act()
-        self.until(lambda: self.at() == '4 step 10', 'the page about PLAY')
-        self.sim.control('realkey %d 1' % adopt.PLAY)
-        self.until(lambda: self.at().startswith('5 '), 'the last page')
-        self.sim.control('realkey %d 0' % adopt.PLAY)
+        self.assertEqual(self.at(), '5 step 10')
         self.sim.advance(1000)
         self.assertEqual((self.report()['state'], self.shown()), (1, before))
         self.real_key(adopt.M4)
@@ -372,6 +369,24 @@ class ImportNow(held.Held):
         self.sim.settle()
         self.imported()
         self.assertEqual(self.shown()[-1], 'menu')
+
+    def test_play_held_in_the_tutorial_ends_on_time_over_it(self):
+        """The import waits seconds for one answer of A: the hold, the logo and the help go on inside that wait."""
+        self.queued.write_bytes(held.archive(self.wanted))
+        self.menu_again(startup_ready=True)
+        self.open_settings()
+        self.sim.set('a_slow_ms', 3000)
+        self.assertEqual(self.ask('opxy-126'), ids.S_OK)
+        self.sim.set('hold_clock', 1)
+        self.sim.control('realkey %d 1' % adopt.PLAY)
+        for ms, at in ((850, '3 step 1'), (100, '4 step 1'), (800, '4 step 1'), (150, '2 step 2')):
+            self.sim.advance(ms)
+            self.assertEqual(self.at(), at)
+        self.sim.control('realkey %d 0' % adopt.PLAY)
+        self.sim.set('hold_clock', 0)
+        self.assertEqual(self.report()['state'], 1)
+        self.sim.set('a_slow_ms', 0)
+        self.until(lambda: self.report().get('state') == 0, 'ended')
 
     def test_stop_leaves_it_for_the_next_start(self):
         self.begin()

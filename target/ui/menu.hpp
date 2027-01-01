@@ -71,24 +71,23 @@ inline bool boots(Action a) {
 enum MainItem : uint32_t { item_firmware = 0, item_content = 1, item_mods = 2, item_settings = 3, main_items = 4 };
 // what B knows about A's storage, set by the caller every pass (product: xyf_boot::storage_view).
 // unknown: not set yet (start());
-// waiting: the first 400 ms of A's mount (Home's values stay blank: a normal library arrives in about
-// 250 ms); starting / checking (a long mount: yaffs's full scan, no checkpoint) / repairing: Home is dimmed and the
-// status box says why; unavailable: the library cannot be read this boot (nothing can boot). ready: the library is
+// waiting: A mounts (Home's values stay blank); checking: that takes longer than storage_long_ms (yaffs's full scan, no
+// checkpoint) / repairing: Home is dimmed and the status box says why; unavailable: the library cannot be read this boot (nothing can boot). ready: the library is
 // known.
 enum StorageView : uint32_t {
     storage_unknown = 0,
     storage_ready,
     storage_waiting,
-    storage_starting,
     storage_checking,
     storage_repairing,
     storage_unavailable,
     storage_retrying // it did not open: asked again
 };
+// A mount answers within 0.7 s, or scans for 4.5 s and more: between the two, so what Home says stays to be read.
+static const uint32_t storage_long_ms = 1500;
 // The views that end by themselves.
 inline bool storage_waits(uint32_t view) {
-    return view == storage_starting || view == storage_checking || view == storage_repairing ||
-           view == storage_retrying;
+    return view == storage_checking || view == storage_repairing || view == storage_retrying;
 }
 // Keys 6..9 (key_track1..) are m1-m4, the buttons under the screen. (Keys 10..13 are the knob pushes.)
 struct State {
@@ -123,6 +122,7 @@ struct State {
     // the changes list (the caller's, every pass): Home's count is its total; change_was, the firmware the last boot
     // started (0: not known). Review's row and its line (an undo's).
     const changes::List* changes;
+    bool unlisted; // a change was made that changes does not list yet (set here or by the caller, who clears it)
     const catalog::Item* change_was;
     uint32_t changes_selected;
     const char* changes_note;
@@ -203,8 +203,8 @@ struct State {
     char base_id[sizeof(catalog::Item::id)];
     const char* base_note;
     char once[sizeof(catalog::Item::id)]; // boot_once's firmware
-    // a practice page's (tutorial.hpp): the light band in the status box's place, which lights the label it asks for and dims
-    // the others. 0 on the real pages.
+    // a practice page's (tutorial.hpp): the light band in the status box's place, which lights the label it names, and the
+    // tip. 0 on the real pages.
     const ui::Band* band;
 };
 // Holding + or - moves through lists.
@@ -299,6 +299,10 @@ bool still_marks(State& state);
 // line offers no undo. (picked, mods_edited: a firmware picked, a mod turned, not taken yet.)
 inline bool applies(const State& s) {
     return !s.undo_offer && (s.pending || s.workspace_due || s.picked[0] || s.mods_edited || s.pack_op);
+}
+// m1 on Home opens Review: the next boot changes something, listed already or not.
+inline bool reviews(const State& s) {
+    return s.unlisted || s.picked[0] || s.mods_edited || s.pack_op || (s.changes && changes::total(*s.changes));
 }
 // One key event (pressed = 1 on press, 0 on release). Returns the action.
 Action key(State& state, uint32_t key, bool pressed);

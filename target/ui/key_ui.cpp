@@ -14,6 +14,7 @@
 #include "ui/frame.hpp"    // the redesigned frame (the starting, question, message screens)
 #include "ui/display_sync.hpp" // sending in step with the display
 #if defined(XYF_SIGNAL_PROBE)
+#include "platform/decimal.hpp"
 #include "ui/signal_probe.hpp"
 #endif
 #include "boot/mods_io.hpp"     // the saved inputs and the boot plan
@@ -22,6 +23,7 @@
 #include "ui/battery.hpp"         // the battery's readings, the side LED
 #include "ui/knob_input.hpp"        // knob turns move the selection
 #include "menu/usb_menu.hpp"
+#include "boot/hand_over.hpp"
 #include "ui/crash_screen.hpp"      // the crash screen's lines (key_ui_crash.ipp)
 #include "ui/saver.hpp"         // the screen saver
 #include "ui/motion.hpp"        // the pace of a moving screen
@@ -149,11 +151,12 @@ void clear_busy() { *reinterpret_cast<volatile uint8_t*>(smc_dma_active) = 0; }
 // The panel's refresh signal: port A, pin 7, an input since the bootloader's start (docs/hardware/display.md). A read of a
 // register the stock bootloader reads too, with the anomaly workaround.
 struct SyncPin {
+    bool enabled() const { return (xyf::smmr::read32(0x20040024u) & 0x80u) != 0; }
     bool high() const { return (xyf::smmr::read32(0x2004000cu) & 0x80u) != 0; }
     uint32_t now() const { return cycles_div1024(); }
 };
 const SyncPin sync_pin = {};
-const uint32_t sync_least = 6000; // 15.4 ms: no panel refreshes sooner after the last one
+xyf::display_sync::State sync_state XYF_DATA = {};
 #endif
 struct Drawn;
 // What a picture is for: moves, the next one of a screen that moves by itself (nothing else on it changed; its caller
@@ -235,7 +238,7 @@ extern "C" void xy_forever_key_ui() {
     r.display_entry = byte(smc_dma_active) | uint32_t(byte(frame_pending)) << 8;
     first_picture();
     r.stages |= stage_display;
-    if (r.presents && dma_idle(200)) r.stages |= stage_displayed; // first frame finished
+    if ((r.presents || home_kept) && dma_idle(200)) r.stages |= stage_displayed; // first frame finished
     if (r.stages & stage_displayed) crash_on(); // from here a fault shows the crash screen
     r.display_ms = ms_since(r.start_cycles);
 

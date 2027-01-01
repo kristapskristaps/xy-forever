@@ -42,7 +42,6 @@ struct Said {
 };
 const char* storage_text(uint32_t storage) {
     switch (storage) {
-    case storage_starting: return "Starting storage, one moment.";
     case storage_repairing: return "Repairing storage, one moment.";
     case storage_retrying: return "Can't open storage, trying again.";
     default: return "Checking storage, one moment.";
@@ -95,7 +94,8 @@ Said page_says(const State& s, char* room) {
 }
 ui::Says says(const char* line) { return informs(line) ? ui::says_info : waits(line) ? ui::says_busy : ui::says_wrong; }
 // There is one box, so the nearest goes first: what must not be missed, storage, the answer to a press, what is wrong
-// with the selection, the page, the next boot, then the cable and what a computer is doing.
+// with the selection, the page, the next boot, then the cable and what a computer is doing. A passing line only reports what
+// is over: it gives way to what a computer is doing.
 Said said(const State& s, const char* line, const ui::Chrome* chrome, char* room) {
     const bool home = s.screen == Screen::main;
     const char* const activity = chrome && chrome->activity && *chrome->activity ? chrome->activity : 0;
@@ -105,6 +105,7 @@ Said said(const State& s, const char* line, const ui::Chrome* chrome, char* room
         return {line && home ? line : "Storage not available: turn the OP-XY off and on.", ui::says_wrong};
     if (storage_waits(s.storage)) return {storage_text(s.storage), ui::says_busy};
     if (const char* const note = page_note(s)) return {note, says(note)};
+    if (activity && s.passing == line) line = 0;
     if (home && line) return {line, s.line_runs ? ui::says_busy : s.passing == line ? ui::says_info : says(line)};
     if (home && s.packs_wait) return {storage_text(storage_checking), ui::says_busy};
     const Said page = page_says(s, room);
@@ -120,10 +121,10 @@ Said said(const State& s, const char* line, const ui::Chrome* chrome, char* room
 }
 
 // ---- the parts the pages share ---------------------------------------------------------------------------------------
-// A label over m1 to m4; on a practice page lit if the band asks for that button, else dim.
+// A label over m1 to m4; on a practice page lit if the band names that button.
 void label(uint16_t* fb, const State& s, uint32_t i, const char* text, Color c = tone::fg, uint32_t count = 0) {
     const bool lit = s.band && s.band->control == ui::control_button && s.band->number == i + 1;
-    ui::label(fb, i, text, s.band ? tone::dim : c, count, lit);
+    ui::label(fb, i, text, c, count, lit);
 }
 // m1 back, m2 and m3 as given (0: none), m4 boot, boot once or resume; SHIFT held: only what it changes (all: m3's).
 void labels(uint16_t* fb, const State& s, const char* two, Color two_c, const char* three, Color three_c,
@@ -193,21 +194,24 @@ void draw_row(uint16_t* fb, const Row& r, int x, int y, int w, bool selected, bo
                                          {ui::shape_bad_on, ui::shape_bad_on}};
     ui::shape(fb, ui::Shape(shapes[r.mark][ring ? 1 : 0]), x + 7, y + 4,
               c == tone::fg && (r.mark == off || r.pale) ? tone::grey : c);
-    const int side = r.side && *r.side ? font::width(r.side, small) + 12 : 0, room = w - 40 - side;
+    const bool side = r.side && *r.side;
+    const int side_width = side ? font::width(r.side, small) : 0, room = w - 40 - (side ? side_width + 12 : 0);
     if (r.mark == gone) struck(fb, x + 31, y + 17, r.name, room, bg);
     else font::draw(fb, x + 31, y + 17, r.name, body, c, bg, room);
-    if (side) font::right(fb, x + w - 9, y + 16, r.side, small, r.side_changes ? tone::amber : tone::grey, bg);
+    if (side)
+        font::draw(fb, x + w - 9 - side_width, y + 16, r.side, small, r.side_changes ? tone::amber : tone::grey, bg);
 }
 
 // ---- the pages -------------------------------------------------------------------------------------------------------
-// boxed, of a page: how many rows the status box takes (1), or the tutorial's band (1 or 2; 0: neither shows).
+// boxed, of a page: whether the status box, or the tutorial's band, takes its last row (1).
 // Home: the logo, the sections with their values, amber where the next boot changes something. Dimmed while storage is
-// not there.
-void draw_home(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
+// not there. Returns where the selected row ends (a practice page's: the tip stands beside it).
+int draw_home(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     const bool blank = storage_down(s), locked = blank && s.storage != storage_waiting;
     ui::home_head(fb, chrome, s.shift_held, locked);
     uint32_t rows[main_items];
     const uint32_t n = home_rows(s, rows), at = home_index(s, rows, n);
+    int end = 161;
     for (uint32_t i = 0; i != n; ++i) {
         const uint32_t row = rows[i];
         const int y = 46 + int(i) * 30;
@@ -255,18 +259,21 @@ void draw_home(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
         }
         if (!value) continue;
         if (!*value) value = counted.add(are_on).add(" of ").add(of).add(" on").text;
-        font::draw(fb, 178, y + 19, value, body, c, row == item_firmware && selected ? tone::fill : gfx::black);
+        const bool filled = row == item_firmware && selected;
+        const int to = font::draw(fb, 178, y + 19, value, body, c, filled ? tone::fill : gfx::black);
+        if (selected) end = filled ? to + 7 : to;
     }
-    if (blank) return;
+    if (blank) return end;
     const uint32_t count = change_count(s);
     const bool cant = cannot_boot(s) || s.undo_offer;
     if (s.shift_held) {
         if (applies(s)) label(fb, s, 3, "apply", s.refusal_disk ? tone::dim : tone::amber);
-        return;
+        return end;
     }
     if (count) label(fb, s, 0, "review", tone::amber, count);
     if (s.undo_offer) label(fb, s, 1, "undo");
     label(fb, s, 3, "boot", cant ? tone::dim : count ? tone::amber : tone::fg);
+    return end;
 }
 // Firmware: a filled ring at the one the OP-XY starts, the image's size at the right.
 void draw_firmware(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome* chrome) {
@@ -287,7 +294,7 @@ void draw_firmware(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrom
         const bool install = (b.flags & catalog::flag_pending) != 0;
         char name[64], size[16];
         size[0] = 0;
-        if (b.image_kib) packs::size_text(size, b.image_kib);
+        if (b.image_kib) xyf::size_text(size, b.image_kib);
         Row r(firmware_name(name, sizeof(name), b),
               base_marked(s, rows[i])                                             ? gone :
               !(b.flags & (catalog::flag_usable | catalog::flag_content_missing)) ? bad :
@@ -336,7 +343,7 @@ void draw_content(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome
         if (i < from || i >= from + k) continue;
         char size[16];
         size[0] = 0;
-        if (s.pack_kib && s.pack_kib[i]) packs::size_text(size, s.pack_kib[i]);
+        if (s.pack_kib && s.pack_kib[i]) xyf::size_text(size, s.pack_kib[i]);
         const Row r(s.pack_names[i],
                     f & pf_marked      ? gone :
                     f & pf_unavailable ? (f & pf_on ? bad_on : bad) :
@@ -394,7 +401,7 @@ void draw_mods(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome* c
     rail(fb, 307, 31, h, t->shown, from, k);
     // the third column
     char size[16];
-    packs::size_text(size, packs::kib(mod->size));
+    xyf::size_text(size, packs::kib(mod->size));
     Text facts, whole;
     facts.add(mod->kind);
     if (open_xy::has_version(*mod)) {
@@ -537,7 +544,7 @@ void draw_uninstall(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
     ui::head(fb, "uninstall", 0, false, chrome, s.shift_held);
     const bool full = at <= 2, other = at == 3 || at == 5;
     const char* const keeps[3] = {restores_text(os, sizeof(os), s), "projects", "packs that are on"};
-    const char* const loses[5] = {"XY Forever", "other firmware", other ? "parked workspaces" : "mods",
+    const char* const loses[5] = {ui::product_name, "other firmware", other ? "parked workspaces" : "mods",
                                   "packs that are off",
                                   full  ? "OS logs, dev menu" :
                                   other ? 0 :
@@ -564,6 +571,30 @@ void draw_uninstall(uint16_t* fb, const State& s, const ui::Chrome* chrome) {
 }
 }
 
+namespace {
+// The tutorial's tip: beside what it explains when there is room, else right below it. row_end: the selected row's on Home.
+void draw_tip(uint16_t* fb, const State& s, int row_end) {
+    const ui::Band& b = *s.band;
+    const int w = ui::tip_width(b.tip);
+    if (b.about == ui::about_page) return ui::tip(fb, (480 - w) >> 1, 139, b.tip, ui::point_none);
+    int x = 34, y = 31 + int(change_count(s)) * 26 + 8; // about_list: below Review's
+    if (b.about == ui::about_row) {
+        uint32_t rows[main_items];
+        const uint32_t n = home_rows(s, rows);
+        y = 48 + int(home_index(s, rows, n)) * 30;
+        if (row_end + 10 + w <= 474) return ui::tip(fb, row_end + 10, y, b.tip, ui::point_left);
+        x = 171;
+        y += 30;
+    } else if (b.about == ui::about_item) {
+        const int beside = 48 + font::width(s.pack_names[s.pack_selected], body);
+        if (beside + w <= 410) // (the sizes stay free)
+            return ui::tip(fb, beside, first_y + int(s.pack_selected) * step, b.tip, ui::point_left);
+        y = first_y + int(s.pack_count) * step + 8;
+    }
+    ui::tip(fb, x, y, b.tip, ui::point_up);
+}
+}
+
 const char* uninstall_restores(char* out, uint32_t bytes, const State& s) { return restores_text(out, bytes, s); }
 const char* status_line(const State& s, const char* status, const ui::Chrome* chrome, char* room) {
     return said(s, status, chrome, room).text;
@@ -576,13 +607,13 @@ void draw(uint16_t* fb, const State& s, const char* status, const ui::Chrome* ch
     const Said now = s.band ? Said{0, ui::says_info} : said(s, status, chrome, room);
     const uint32_t check = s.uninstall_os;
     const bool alarm = chrome && chrome->alarm && chrome->activity;
-    const uint32_t boxed = s.band ?
-                               (s.band->about ? 2u : 1u) :
-                               (now.text && !s.hold &&
-                                (alarm || s.screen != Screen::uninstall || (check != 4 && check != 7 && check != 8)));
+    const uint32_t boxed =
+        s.band ||
+        (now.text && !s.hold && (alarm || s.screen != Screen::uninstall || (check != 4 && check != 7 && check != 8)));
+    int row_end = 0;
     ui::page_start(fb);
     switch (s.screen) {
-    case Screen::main: draw_home(fb, s, chrome); break;
+    case Screen::main: row_end = draw_home(fb, s, chrome); break;
     case Screen::settings: draw_settings(fb, s, boxed, chrome); break;
     case Screen::about: draw_about(fb, s, chrome); break;
     case Screen::uninstall: draw_uninstall(fb, s, chrome); break;
@@ -591,7 +622,9 @@ void draw(uint16_t* fb, const State& s, const char* status, const ui::Chrome* ch
     case Screen::changes: draw_changes(fb, s, boxed, chrome); break;
     case Screen::firmware: draw_firmware(fb, s, boxed, chrome); break;
     }
-    if (s.band) ui::band(fb, *s.band);
-    else if (boxed) ui::notice(fb, now.text, now.kind);
+    if (s.band) {
+        ui::band(fb, *s.band);
+        if (s.band->tip) draw_tip(fb, s, row_end);
+    } else if (boxed) ui::notice(fb, now.text, now.kind);
 }
 }}

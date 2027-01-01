@@ -23,7 +23,8 @@ enum Exit : uint32_t {
     exit_identity = 4,
     exit_role = 5,
     exit_no_play = 6,
-    exit_snapshot = 7
+    exit_snapshot = 7,
+    exit_hand_over = 8 // the version just installed starts: the picture stays
 };
 // Stage bits, set in order reached.
 enum Stage : uint32_t {
@@ -178,6 +179,7 @@ void refresh_catalog(); // the library was read again: the new catalog, the page
 // A USB frame arrived (usb_menu home_pump): while the menu loop has the screen, redraw it at once when
 // the USB mark or the activity line changed (before a long request such as INSTALL runs).
 void host_view();
+void burst_frame(); // keys and pictures inside a serial burst on a moving page or in the tutorial
 // a frame of the running job's screen from inside a call that keeps the menu's passes waiting (the OS write)
 void job_view();
 }}

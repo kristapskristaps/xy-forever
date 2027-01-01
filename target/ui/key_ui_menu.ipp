@@ -14,6 +14,9 @@ enum Pass { pass_on = 0, pass_next, pass_leave };
 // The first picture, before the key link opens: Home as it is while storage answers, and why the menu opened, if there is
 // something to say. The simulator's too.
 void first_picture() {
+    static uint32_t first XYF_DATA = 1; // (a choice that could not boot comes here again)
+    home_kept = first && xy_forever::hand_over::arrived() ? 1u : 0u;
+    first = 0;
     app.storage = xy_forever::xyf_boot::storage_view();
     show(0, " ");
 }
@@ -55,7 +58,7 @@ void settings_step(Menu& m) {
     const char* line = 0;
     const bool saving = app.pack_op != 0, edits = saving || app.mods_edited;
     if (xy_forever::usb_menu::settings_view(app, line)) dirty = 1;
-    if (edits) app.pending = true; // taken: it waits from here on, for a SHIFT + m4 before jobs_step looks (menu_state)
+    if (edits) app.pending = app.unlisted = true; // taken: it waits from here on, for a key before jobs_step looks
     if (saving && !app.pack_op && app.pack_result) { // a pack change not saved: said on the page shown, and no boot
         XYF_SIM_LOG("menu: pack change not saved: %s", app.pack_result);
         if (xyf::menu::boots(xyf::menu::Action(app_action))) app_action = 0;
@@ -110,7 +113,15 @@ void held_step(Result& r) {
     }
 }
 
-// The tutorial's own pass. What covers it takes the keys, so PLAY's hold ends. It ends for what Home has to say: storage that
+// What goes on by itself in the tutorial: PLAY's hold, the logo's time, the help. Also from inside a long wait (job_frame): a
+// firmware's import runs under it, and A's answer can take seconds. What covers it takes the keys, so PLAY's hold ends.
+void lesson_time() {
+    if (!lesson_shown()) return;
+    if (xy_forever::usb_menu::trust_prompt() || uninstall_runs() || plan_covers() || xy_forever::mods_io::page_waits())
+        end_hold();
+    if (xyf::tutorial::pass(lesson, ms_since(result.start_cycles))) lesson_changed();
+}
+// The tutorial's own pass. It ends for what Home has to say: storage that
 // is gone, a change a computer has to repeat. Its last page also ends once a computer sends something: Home's USB mark
 // shows that. Not while the install page follows it, whose upload that is. A stuck USB link waits for Home.
 void lesson_step(bool lost) {
@@ -122,8 +133,7 @@ void lesson_step(bool lost) {
         xyf::tutorial::leave(lesson);
         return lesson_changed();
     }
-    if (U::trust_prompt() || uninstall_runs() || plan_covers() || xy_forever::mods_io::page_waits()) end_hold();
-    if (xyf::tutorial::pass(lesson, t)) lesson_changed();
+    lesson_time();
 }
 
 // home answers every USB command; CONTINUE leaves home to boot the default. True: it left.
@@ -131,6 +141,11 @@ bool home_step(Result& r) {
     if (const uint32_t leave = xy_forever::usb_menu::home_pump()) {
         // 1: CONTINUE (the startup firmware); 2 + i: library.boot of catalog entry i.
         set_leaving(true); // nothing drawn but the starting screen
+        if (leave == xy_forever::usb_menu::leave_hand_over) { // not even that: this picture, until the new version's
+            xy_forever::xyf_boot::choose_hand_over();
+            r.exit_reason = exit_hand_over;
+            return true;
+        }
         if (leave == 1) xy_forever::xyf_boot::choose_default();
         else {
             XYF_SIM_LOG("menu: library.boot: catalog entry %u once", leave - 2);
@@ -143,15 +158,15 @@ bool home_step(Result& r) {
 }
 
 // Storage serves and home does not know the packs yet: its wait goes on, at once after one that showed (was: the
-// view before), else once it lasts 400 ms, as a mount's. Only the message: the firmware can be started meanwhile.
+// view before), else once it lasts as long as a mount has to. Only the message: the firmware can be started meanwhile.
 void packs_wait_step(uint32_t was) {
     using namespace xyf::menu;
     const uint32_t t = xyf::clock::ms();
     if (app.screen != Screen::main || app.storage != storage_ready || !xy_forever::usb_menu::content_reading() ||
         xy_forever::mods_io::converging())
         packs_from = 0;
-    else if (!packs_from) packs_from = (storage_waits(was) ? t - 401u : t) | 1u;
-    const bool wait = packs_from && int32_t(t - packs_from) >= 400;
+    else if (!packs_from) packs_from = (storage_waits(was) ? t - storage_long_ms - 1u : t) | 1u;
+    const bool wait = packs_from && int32_t(t - packs_from) >= int32_t(storage_long_ms);
     if (wait == app.packs_wait) return;
     app.packs_wait = wait;
     XYF_SIM_LOG("menu: packs wait %u", wait ? 1u : 0u);
@@ -172,14 +187,27 @@ void storage_step() {
     packs_wait_step(was);
 }
 
+// Home as the version before left it (home_kept) goes once the values are known or there is something to say, and after
+// kept_ms at the latest: it does not say what storage does. Any other screen's picture ends it too (draw_screen).
+const uint32_t kept_ms = 1500;
+void kept_step(const Menu& m) {
+    if (!home_kept) return;
+    const bool known = app.catalog && app.mods && !xy_forever::usb_menu::content_reading(),
+               said = app.storage > xyf::menu::storage_waiting || (app.passing != m.status && *m.status != ' ') ||
+                      *xy_forever::xyf_boot::status();
+    if (known || said || ms_since(result.start_cycles) >= kept_ms) show_home();
+}
+
 // The boot plan's and the content switch's work: the progress screen, pending, the first row, the status line.
 void jobs_step(Menu& m) {
+    const bool waiting = xy_forever::mods_io::page_waits();
     if (const uint32_t redraw = xy_forever::mods_io::pump()) // the progress screen
-        if (plan_covers()) {
+        if (plan_covers() && !waiting) { // no full redraw for progress hidden by "almost there"
             XYF_SIM_ONLY(redraw == 1 ? log_progress() : void());
             dirty = 1;
         }
     if (xy_forever::mods_io::menu_state(app)) dirty = 1; // pending, the first row
+    if (app_action != uint32_t(xyf::menu::Action::mark_base)) app.unlisted = false; // (a mark not made yet: next pass)
     XYF_LAP(lap_mods_pump);
     uint32_t kind = 0;
     if (const char* line = xy_forever::usb_menu::content_line(kind)) {
@@ -253,7 +281,7 @@ void take_picks() {
         const bool taken = xy_forever::mods_io::startup(app.picked) == xyf::usbp::s_ok;
         XYF_SIM_LOG("menu: base %s: %s", taken ? "picked" : "refused", app.picked);
         app.picked[0] = 0;
-        if (taken) app.pending = true; // (as in settings_step)
+        if (taken) app.pending = app.unlisted = true; // (as in settings_step)
     }
     const uint32_t set = app.settings_picked;
     app.settings_picked = 0;
@@ -433,7 +461,7 @@ bool saver_step() {
 
 // home's passing line (pass_line) goes passing_ms after it is first drawn, drawn once more.
 void passing_step(Result& r, Menu& m) {
-    if (xy_forever::mods_io::page_waits() || lesson_shown()) return; // home does not show yet
+    if (xy_forever::mods_io::page_waits() || lesson_shown() || home_kept) return; // home does not show yet
     if (app.passing && app.passing != m.status) xyf::menu::pass_line(app, 0); // replaced or gone
     const uint32_t now = ms_since(r.start_cycles);
     if (const char* gone = xyf::menu::passing_step(app, now)) {
@@ -500,6 +528,7 @@ bool menu_pass(Result& r, Menu& m) {
     if (usb_view_changed()) dirty = 1; // the USB mark, the activity line or the About page's image changed
     const bool saves = saver_step();
     XYF_LAP(lap_saver);
+    kept_step(m);
     passing_step(r, m);
 #if defined(XYF_SIGNAL_PROBE)
     if (signal_pass()) return true;
@@ -534,27 +563,33 @@ void run_menu(Result& r) {
 // Then a frame when that changed the screen, or a plan's progress screen's next one is due (moving_pace). So a key shows
 // at once, and a plan's bar moves, while B waits on storage or works. Only while the menu loop has the screen, never
 // from an interrupt, inside a frame, inside a key's handling or inside itself.
-// It looks whether there is something to do every 2 ms, so that asking costs the work nothing either.
-const uint32_t wait_keys_ms = 16, look_units = 780;
+// Look every 2 ms, or every quarter ms on the setup animation and during PLAY.
+const uint32_t wait_keys_ms = 16, look_units = 780, first_look_units = 98;
 uint32_t looked_at XYF_DATA = 0;
 }
 namespace xy_forever { namespace key_ui {
 void job_frame(bool waits) {
     const uint32_t t = cycles_div1024(); // (nothing else first: a tight loop calls this at every turn)
-    if (t - looked_at < look_units || !where_screen || presenting || key_polling || wait_pass || in_interrupt()) return;
+    const uint32_t gone = t - looked_at;
+    if (gone < first_look_units || !where_screen || presenting || key_polling || wait_pass) return;
+    if (gone < look_units && !lesson_moves() && !xy_forever::mods_io::page_waits()) return;
+    if (in_interrupt()) return;
     looked_at = t;
     wait_pass = 1;
     if (menu_screen && ms_since(keys_at) >= wait_keys_ms) {
         read_keys();
         turn_knobs(ms_since(result.start_cycles));
         if (xyf::key_repeat::due(held, ms_since(result.start_cycles)) && !lesson_shown()) dispatch(held.key, 1);
+        lesson_time();
     }
+    if (menu_screen && ms_since(result.start_cycles) >= kept_ms) show_home();
     const bool marks = menu_screen && marks_changed();
     const bool moving = moving_frame_due(waits);
     const bool still = saver.on; // the saver's frames are the loop's (a key that wakes it sets dirty and ends it)
     if (dirty) { // the loop's pass still draws its own state at its end (its status line may have changed meanwhile)
         dirty = 0;
-        redraw_owed = 1;
+        // A practice page has no status line to refresh. A second full redraw would interrupt PLAY's bar.
+        if (!lesson_moves()) redraw_owed = 1;
         present(changed);
     } else if (!still && (moving || marks)) present(marks ? changed : moves);
     wait_pass = 0;
@@ -616,6 +651,9 @@ void refresh_catalog() {
 void host_view() {
     if (saver.on) return; // the wake redraws
     if (menu_screen && usb_view_changed()) present(changed);
+}
+void burst_frame() {
+    if (lesson_shown() || xyf::ui::moves() || app.hold) job_frame();
 }
 void job_view() {
     if (menu_screen && !saver.on) present(changed);
