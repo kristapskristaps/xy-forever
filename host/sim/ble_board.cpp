@@ -2,6 +2,9 @@
 // the simulated boot partition survive board restarts and aren't reachable through MTP.
 #include "ble_model.hpp"
 #include "runtime.hpp"
+#include "link/ble_journal.hpp"
+#include "ui/ble_uart.hpp"
+#include "boot/boot.hpp"
 #include "menu/usb_menu.hpp"
 #include "ui/frame.hpp"
 #include <cstdlib>
@@ -58,7 +61,14 @@ bool publish(const std::string& path, const Bytes& data, Model* observer = nullp
 
 static_assert(sizeof(Chip) <= sizeof(Shared::ble_chip) && alignof(Chip) <= 4 && std::is_trivially_copyable<Chip>::value,
               "the chip's RAM in the board's shared memory");
+extern Model* peer;
 struct Board : Model {
+    xyf::ble_uart::Port port = {};
+    U32 now_ms() override { return port.writing ? port.now_ms() : Model::now_ms(); }
+    bool send(const Wire& wire) override { return port.writing ? port.send(wire) : Model::send(wire); }
+    bool receive(Wire& wire, U32 timeout) override {
+        return port.writing ? port.receive(wire, timeout) : Model::receive(wire, timeout);
+    }
     std::string job, chip;
     const hash::Digest* pin = &fixture;
     explicit Board(Media& storage, const std::string& path)
@@ -91,12 +101,32 @@ struct Board : Model {
         }
     }
     Load load(Record& r, Byte* image, U32& size) override {
+        if (port.writing) {
+            // The file is owner-writable. Only the simulator has a separate, trusted copy of the current record.
+            Bytes ticket;
+            const Load auth = read_file(job, ticket, sizeof(r));
+            const Load got = xy_forever::ble_journal::load(r, image, size);
+            if (got == Load::missing && auth == Load::missing) return Load::missing;
+            if (got != Load::present || auth != Load::present || ticket.size() != sizeof(r) ||
+                std::memcmp(ticket.data(), r.bytes, sizeof(r)))
+                return Load::failed;
+            return got;
+        }
         media.journal.clear();
         auto got = read_file(job, media.journal, sizeof(Record) + image_bytes);
         return got == Load::present ? Model::load(r, image, size) : got;
     }
     bool replace(const Record& r, const Byte* image, U32 size) override {
-        return Model::replace(r, image, size) && publish(job, media.journal, this);
+        if (!port.writing) return Model::replace(r, image, size) && publish(job, media.journal, this);
+        ++writes;
+        if (!xy_forever::ble_journal::replace(r, image, size)) return false;
+        point("renamed", writes);
+        // This is a model of independent authorization, never something a file upload can provide.
+        const Bytes ticket(r.bytes, r.bytes + sizeof(r));
+        if (!publish(job, ticket)) return false;
+        media.journal = ticket;
+        media.journal.insert(media.journal.end(), image, image + size);
+        return true;
     }
     bool persist_flash() override { return publish(chip, media.flash); }
     void point(const char* what, U32 index) override {
@@ -149,6 +179,20 @@ Result start(Board& board, int action) {
         if (chip == Load::missing && !board.persist_flash()) return Result::media;
     }
     board.fault = Fault(shared->ble_fault.load());
+    if (ble_adapter()) {
+        if (xy_forever::xyf_boot::storage_start.phase != 2) return Result::media;
+        board.port.writing = true;
+        peer = &board;
+        if (!board.port.begin()) {
+            peer = nullptr;
+            return Result::peer;
+        }
+        const Result r = run(board, task, scratch.data(), U32(scratch.size()), *board.pin, 0);
+        const bool closed = board.port.end();
+        peer = nullptr;
+        log("Bluetooth adapter: %u keepalives", xy_forever::xyf_boot::link_keepalives());
+        return closed ? r : Result::power_cycle;
+    }
     board.pass(1600); // the chip has greeted since power-on, as in the captures of an OP-XY
     return run(board, task, scratch.data(), U32(scratch.size()), *board.pin, 0);
 }
@@ -161,7 +205,7 @@ void work(int action) {
     if (result == Result::verified && !(board.updated() && board.whole(media.flash.data() + 16)))
         crash("Bluetooth reported done without the whole application");
     // The pages written stay on the chip whatever restarts next (a cut stores them itself).
-    if (board.chunks && !board.persist_flash()) crash("could not preserve Nordic flash");
+    if ((board.chunks || board.prepares) && !board.persist_flash()) crash("could not preserve Nordic flash");
     shared->ble_prepares = board.prepares;
     shared->ble_chunks = board.chunks;
     shared->ble_exits = board.exits;
@@ -181,6 +225,14 @@ Model diagnostic(uart_media);
 Model* peer = &diagnostic;
 Wire incoming;
 U32 offset = 0;
+}
+bool ble_adapter() { return shared->ble_adapter != 0; }
+bool ble_flush() {
+    if (role || shared->rw_open || shared->partition || !ble_adapter()) crash("unsafe Bluetooth barrier");
+    // The simulator's volume is a host directory. Inject a failing card independently of a YAFFS close.
+    const bool fail = shared->ble_flush_fail > 0 && --shared->ble_flush_fail == 0;
+    log("Bluetooth: eMMC flush %s", fail ? "failed" : "accepted");
+    return !fail;
 }
 uint64_t ble_serial(uint32_t address, const uint64_t* args) {
     constexpr U32 u = 0x88a3e014u + 0x80f8;
@@ -202,13 +254,18 @@ uint64_t ble_serial(uint32_t address, const uint64_t* args) {
         if (args[3] || args[2] > sizeof(tx.data)) crash("invalid Bluetooth enqueue");
         tx.size = U32(args[2]);
         std::memcpy(tx.data, reinterpret_cast<const Byte*>(args[1]), tx.size);
-        if (!peer->send(tx) || peer->unsafe) crash("unsafe UART command");
+        if (ble_adapter() && shared->rw_open) crash("Bluetooth transmission with the write window open");
+        if (!peer->Model::send(tx) || peer->unsafe) crash("unsafe UART command");
         return 0;
     }
     if (offset == incoming.size) {
-        if (!peer->receive(incoming, 1)) {
+        if (!peer->Model::receive(incoming, 1)) {
             idle_pause(device_cycles() + 400000);
             return 0;
+        }
+        if (ble_adapter() && shared->ble_delay_ms > 0) {
+            const uint64_t deadline = device_cycles() + 400000ull * uint32_t(shared->ble_delay_ms);
+            while (device_cycles() < deadline) idle_pause(deadline);
         }
         offset = 0;
     }
@@ -246,7 +303,7 @@ void ble_startup() {
     const std::string path = shared->bootpart;
     // Ordinary simulator boots without Bluetooth fixtures have no serial or storage side effects.
     struct stat st;
-    if (!action && lstat((path + ".ble-job").c_str(), &st) < 0 && errno == ENOENT &&
+    if (!action && !ble_adapter() && lstat((path + ".ble-job").c_str(), &st) < 0 && errno == ENOENT &&
         lstat((path + ".ble-chip").c_str(), &st) < 0 && errno == ENOENT)
         return;
     work(action);

@@ -15,10 +15,12 @@ std::string command(const std::string& line, bool& quit, int client) {
                    !strcmp(name, "update")   ? 2 :
                    !strcmp(name, "official") ? 3 :
                    !strcmp(name, "uart")     ? 5 :
+                   !strcmp(name, "adapter")  ? 6 :
                                                0;
         if (!task || !shared->b_listening || shared->rw_open || shared->partition) return R"({"ok":false})";
         shared->ble_result = -1;
-        shared->ble_task = task;
+        shared->ble_adapter = task == 6;
+        shared->ble_task = task == 6 ? 2 : task;
         power_cycle(true, "Bluetooth simulation");
         return R"({"ok":true})";
     }
@@ -196,6 +198,8 @@ std::string command(const std::string& line, bool& quit, int client) {
                       {"rename_fault_kind", &shared->rename_fault_kind},
                       {"log_open_passes", &shared->log_open_passes},
                       {"ask", &shared->ask},
+                      {"ble_flush_fail", &shared->ble_flush_fail},
+                      {"ble_delay_ms", &shared->ble_delay_ms},
                       {"ble_fault", &shared->ble_fault},
                       {"ble_cut", &shared->ble_cut},
                       {"battery_turns", &shared->battery_turns}};

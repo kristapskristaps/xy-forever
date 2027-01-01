@@ -228,8 +228,16 @@ bool role1_menu_boot(U32& bytes) {
     }
     if (!b_lost) r.link_ms = now();
 #if defined(XYF_SIM)
-    // No device adapter. Run before the default, setup and converge decisions, including on PLAY.
-    if (!b_lost) xyf_sim::ble_startup();
+    // Before any startup decision. Only the adapter needs the live file service. The catalog waits
+    // for A's first mount with the boot timeout, before B starts sending short-deadline requests.
+    if (!b_lost && xyf_sim::ble_adapter()) {
+        b_session = &session;
+        b_last_send = now();
+        b_fetch_begin(session);
+        while (b_fetching && !b_lost) b_fetch_step(session);
+        if (!b_lost) xyf_sim::ble_startup();
+        b_session = 0;
+    } else if (!b_lost) xyf_sim::ble_startup();
     if (xyf_sim::ble_blocked()) {
         r.menu.play = 1;
         b_failed = 1;

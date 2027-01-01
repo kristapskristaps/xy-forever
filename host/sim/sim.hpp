@@ -9,6 +9,8 @@
 #include <type_traits>
 namespace xyf_sim {
 void ble_startup();
+bool ble_adapter();
+bool ble_flush();
 void ble_diagnostic(int result, uint32_t sent);
 uint64_t ble_serial(uint32_t address, const uint64_t* args);
 const char* ble_blocked();

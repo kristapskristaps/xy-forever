@@ -108,6 +108,56 @@ class BluetoothTest(Board, unittest.TestCase):
             self.assertEqual(result['exits'], int(expected == 1))
             self.assertFalse(self.journal.exists())
 
+    def test_adapter_closes_and_flushes_the_job_and_keeps_the_link_alive(self):
+        self.sim.set('ble_delay_ms', 13)  # 988 replies alone outlast A's ten-second idle window
+        self.assertTrue(self.sim.control('ble adapter')['ok'])
+        self.sim.advance(25000)
+        result = self.sim.control('ble status')
+        log = (self.dir / 'log.txt').read_text()
+        self.assertEqual((result['result'], result['chunks'], result['marker']), (2, 988, 0), log[-2000:])
+        self.assertEqual(log.count('Bluetooth: eMMC flush accepted'), 4)
+        self.assertGreater(int(re.search(r'Bluetooth adapter: (\d+) keepalives', log)[1]), 30)
+        job = self.dir / 'yaffs2/xy-forever/bluetooth.job'
+        self.assertEqual(job.read_bytes(), self.journal.read_bytes())
+        self.assertEqual((len(job.read_bytes()), job.read_bytes()[5]), (64, 3))
+        self.assertEqual(self.sim.status()['boot_writes'], 0)
+        self.assertEqual(self.command('power plain')['result'], 0)
+        self.assertEqual(self.sim.status()['b'], 'os')
+
+    def test_adapter_does_not_start_after_a_failed_barrier(self):
+        for step in (1, 2):
+            self.sim.set('ble_flush_fail', step)
+            result = self.command('ble adapter')
+            self.assertEqual((result['result'], result['prepares'], result['chunks']), (3, 0, 0))
+            # The menu log can have its own window by now. A asserts the close inside ble_flush.
+            self.sim.until(lambda: not self.sim.status()['rw_open'], 'menu log window closed')
+            self.assertEqual((self.dir / 'log.txt').read_text().count('Bluetooth: eMMC flush failed'), step)
+            self.assertFalse(self.journal.exists())
+        self.assertEqual(self.command('power plain')['result'], 3)
+        self.assertTrue(self.sim.status()['listening'])
+
+    def test_adapter_power_cut_during_a_chunk_then_resume(self):
+        self.sim.set('ble_cut', 494)
+        self.assertTrue(self.sim.control('ble adapter')['ok'])
+        self.sim.advance(12000)
+        self.assertEqual(self.sim.status()['cuts'], 1)
+        result = self.sim.control('ble status')
+        self.assertEqual((result['result'], result['chunks'], result['marker']), (2, 988, 0))
+        self.assertEqual((self.dir / 'yaffs2/xy-forever/bluetooth.job').read_bytes()[5:7], bytes((3, 2)))
+
+    def test_adapter_rejects_a_replayed_job_and_recovers_an_interrupted_write(self):
+        self.sim.set('ble_fault', 8)
+        self.assertEqual(self.command('ble adapter')['result'], 8)
+        job = self.dir / 'yaffs2/xy-forever/bluetooth.job'
+        pending = job.read_bytes()
+        self.assertEqual(len(pending), 64 + 244816)
+        self.sim.set('ble_fault', 0)
+        self.assertEqual(self.command('power play')['result'], 2)
+        job.write_bytes(pending)
+        result = self.command('power plain')
+        self.assertEqual((result['result'], result['prepares']), (3, 0))
+        self.assertTrue(self.sim.status()['listening'])
+
     def test_probe_and_power_gate(self):
         probe = self.command('ble probe')
         self.assertEqual((probe['result'], probe['prepares'], probe['exits'], probe['marker']), (1, 0, 1, 0))

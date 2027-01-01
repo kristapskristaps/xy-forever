@@ -9,6 +9,7 @@ TARGET_SOURCES = (
     'link/storage_server',
     'link/file_engine',
     'link/file_client',
+    'link/ble_journal',
     'link/menu_link',
     'boot/file_boot',
     'boot/hand_over',

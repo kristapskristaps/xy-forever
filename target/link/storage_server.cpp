@@ -1,3 +1,6 @@
+#if defined(XYF_SIM)
+#include "link/ble_journal.hpp"
+#endif
 #include "content/tfw_device_check.hpp"
 #include "content/open_xy_crash.hpp"
 #include "platform/hw.hpp"
