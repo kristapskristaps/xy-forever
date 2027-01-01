@@ -2,7 +2,7 @@
 
 Part of [simulator control](simulator-control.md). [#33](https://github.com/trappar/xy-forever/issues/33)
 is under review. No device command or physical driver exists. The updater refuses a Blackfin build.
-The controls below run only on the simulator's control port. They restart the simulated processors.
+The controls below run only on the simulator's control port. Each `ble` action is a simulated power cycle.
 
 ## Run the checks
 
@@ -30,8 +30,9 @@ The operation is synchronous at the next simulated boot. Advance the clock befor
 
 Results in order from 0 are idle, mode check passed, verified, storage error, invalid record or image,
 attempts exhausted, power insufficient, peer not recognized, transfer failed, application unconfirmed,
-and existing update or marker conflict. A new command reports -1 until processed.
-Faults 7, 8 and 9 lose the prepare, chunk 494 and finish replies. Fault 6 injects a late loader greeting.
+existing update or marker conflict, and power cycle needed. A new command reports -1 until processed.
+Faults 7, 8 and 9 lose the prepare, chunk 494 and finish replies. Fault 6 injects a late loader greeting during the
+transfer, fault 19 one just as the session opens.
 The virtual power check requires a battery reading at least 30%, nonnegative charge current, power input
 limit at least 500 mA and no power export. These thresholds are simulation choices.
 
@@ -48,6 +49,12 @@ Negative cuts in order from -1 through -24 select the following boundaries (the 
 | -16 to -18 | Receipt halfway written, renamed, RAM marker cleared |
 | -19 to -21 | Installed record halfway written, synced, receipt synced |
 | -22 to -24 | Session opened, prepare received, application greeting |
+
+## Which restarts reset the chip
+
+On the OP-XY only the power switch restarts the Nordic. In the simulator `power`, `cut`, `ble_cut`, every `ble`
+action and a new process do. `reset a|b`, `os reboot` and XY Forever's own restarts (`device.reboot`, after an
+install) keep its RAM: an open session stays open and sends no greetings. A reply on its way is lost.
 
 ## What survives
 
@@ -67,18 +74,30 @@ An unpublished temporary file is ignored. Writes to simulated Nordic flash (`.bl
 A simulated cut preserves programmed flash but drops the page buffer, request state and RAM marker.
 A completed receipt has no image tail.
 
-1. Require a matching 1.0.1+0 peer, the application's exact SHA-256 and adequate power. Persist
-   **writing** with attempt 1 before entry. Set the simulated RAM word at 0x11b0128c to 0xab0d.
-2. Require the loader greeting and matching metadata. Send prepare, header, 988 chunks and finish,
-   checking the reply slot and status at each exchange. Never answer a greeting with an unsolicited exit.
+1. Require the application's exact SHA-256, adequate power and a matching 1.0.1+0 peer, which in its loader must
+   also greet: then no session is open. Without that, ask for a power cycle and spend nothing. Persist **writing**
+   with attempt 1 before entry. Set the simulated RAM word at 0x11b0128c to 0xab0d.
+2. Require the loader greeting and matching metadata, open the session and ask for the metadata again, which reads
+   past a late greeting. Send prepare, header, 988 chunks and finish, checking the reply slot and status at each
+   exchange. A greeting from prepare on aborts. Never answer a greeting with an unsolicited exit.
 3. After finish acknowledgement and loader metadata agree, persist **installed**. Exit the session,
    check the loader again before the jump, wait for the application greeting, and query its running version.
 4. Only a matching running application permits **complete** and clearing the RAM word. A restart in
    **writing** begins the transfer again from byte zero. A restart in **installed** verifies and starts
    the application without erasing it again. An already running target can confirm completion.
-5. One attempt per start. Before each automatic recovery, persist the consumed attempt. After two
-   recovery attempts, keep the menu and the evidence. Low power before reservation uses no attempt.
+5. One attempt per start, persisted after the checks of step 1 and before the first command that changes the chip.
+   Only attempts that may erase count: an **installed** application is started once at every start.
+   After two recovery attempts, ask the chip before giving up. Running 1.0.2+0 completes the job. A loader that
+   holds exactly 1.0.2+0 (prepare erases that record first, only finish writes it) becomes **installed**.
+   Anything else keeps the menu and the evidence, and is sent no change.
    A lost acknowledgement never causes a speculative exit or an in-session resend.
+
+## While an update is unfinished
+
+Any result but idle, mode check passed and verified keeps the menu open. No key or USB request starts an OS, restarts
+into it or uninstalls. The last gates are the boot loop (`file_boot_b_menu.ipp`) and the boot partition's only writer
+(`write_staged`). Installing an XY Forever build over USB and restarting into the menu work. The job stays, and the
+new build resumes it (after a power cycle if a session is open).
 
 ## Limits for review
 
