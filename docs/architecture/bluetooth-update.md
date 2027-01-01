@@ -29,8 +29,11 @@ application is sent back to its loader when there is work, because only the load
 | 1.0.2+0 | nothing | start it; if that failed before: write, up to three tries | blocked, repair offered | write |
 | No application (0.0.0+0, all ones) | blocked, repair offered | write, up to three tries | blocked, repair offered | write |
 | 1.0.1+0 | nothing | write, up to three tries | blocked, repair offered | write |
-| Another version | nothing | write, up to three tries | blocked, repair offered | write if unfinished, else refuse |
+| Another version | nothing | write, up to three tries | blocked, repair offered | write if the job is unfinished or damaged with something after its record, else refuse |
 | No or another answer | nothing | blocked | blocked, repair offered | refuse |
+
+A complete job has nothing after its record. So a damaged record with something after it was an unfinished update, and
+another version can be a torn one. A damaged record alone could have been either, and the version a newer one.
 
 1. **Write** needs the image's exact SHA-256, adequate power and a greeting: then no session is open. It stores the try
    before the first command that changes the flash, sets the simulated RAM word at 0x11b0128c to 0xab0d, opens the

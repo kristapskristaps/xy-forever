@@ -283,6 +283,23 @@ void dead_ends(const Bytes& image, const hash::Digest& pin) {
             assert(asked.boot(Task::update) == Result::conflict && !asked.changes && !asked.writes);
             assert(newer.journal == before.journal && newer.flash == before.flash);
         }
+    // A torn version and a damaged job. Anything after the record shows an unfinished update, so the owner's yes writes.
+    // A record alone, or less, could have been a receipt's: still refused.
+    for (U32 size : {U32(sizeof(Record)) + image_bytes, 65u, 64u, 63u}) {
+        Media both = cut;
+        both.journal[40] ^= 1;
+        both.journal.resize(size);
+        version(both, 2, 255);
+        Rig(both, image, pin).blocked(size < sizeof(Record) ? Result::media : Result::corrupt);
+        if (size > sizeof(Record)) {
+            repaired(both, image, pin);
+            continue;
+        }
+        const Media before = both;
+        Rig asked(both, image, pin);
+        assert(asked.boot(Task::update) == Result::conflict && !asked.changes && !asked.writes);
+        assert(both.journal == before.journal && both.flash == before.flash);
+    }
     for (Fault f : {Fault::silence, Fault::foreign}) { // no answer, no job: nothing to hold against the OS
         Media quiet;
         Rig none(quiet, image, pin);

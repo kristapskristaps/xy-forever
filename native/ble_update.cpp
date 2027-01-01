@@ -85,8 +85,10 @@ bool save(Platform& io, const Job& job, const hash::Digest& pin, Byte* image) {
            got == size && same(r.bytes, check.bytes, sizeof(r.bytes)) && (!size || approved(image, pin));
 }
 
-// The job as it is stored. Its record alone makes it unfinished: what follows may be damaged.
-enum class Stored { none, unreadable, damaged, unfinished, done };
+// The job as it is stored. Its record alone makes it unfinished: what follows may be damaged. damaged: the record is,
+// and something follows it. A receipt never has anything after it, so that was an unfinished update. alone: a damaged
+// record with nothing after it, which could have been either.
+enum class Stored { none, unreadable, alone, damaged, unfinished, done };
 Stored recall(Platform& io, const hash::Digest& pin, Byte* image, Job& job) {
     Record r, canonical;
     U32 size = 0;
@@ -94,7 +96,8 @@ Stored recall(Platform& io, const hash::Digest& pin, Byte* image, Job& job) {
     if (load != Load::present) return load == Load::missing ? Stored::none : Stored::unreadable;
     job.phase = Phase(r.bytes[5]);
     job.spent = r.bytes[6];
-    if (!record(job, pin, canonical) || !same(canonical.bytes, r.bytes, sizeof(r.bytes))) return Stored::damaged;
+    if (!record(job, pin, canonical) || !same(canonical.bytes, r.bytes, sizeof(r.bytes)))
+        return size ? Stored::damaged : Stored::alone;
     if (job.phase != complete) return Stored::unfinished;
     return size ? Stored::damaged : Stored::done;
 }
@@ -315,14 +318,15 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (asks) {
         if (known && peer.loader && peer.version == Version::none) return Result::broken;
         if (stored == Stored::unreadable) return Result::media;
-        return stored == Stored::damaged ? Result::corrupt : Result::idle;
+        return stored == Stored::damaged || stored == Stored::alone ? Result::corrupt : Result::idle;
     }
     if (!known) return link.heard ? Result::peer : Result::power_cycle;
     // Only an unfinished update explains a version nobody knows. Without one it may be a newer application.
-    if (!unfinished && peer.version == Version::unknown) return Result::conflict;
+    const bool explained = unfinished || stored == Stored::damaged;
+    if (!explained && peer.version == Version::unknown) return Result::conflict;
     // A chip left in an update session by a Blackfin restart sends no greetings.
     if (!link.loader(peer)) return Result::power_cycle;
-    if (!unfinished && peer.version == Version::unknown) return Result::conflict;
+    if (!explained && peer.version == Version::unknown) return Result::conflict;
     if (task == Task::probe) {
         if (peer.version == Version::none) return Result::peer;
         if (!link.open(peer.version)) return Result::peer;
