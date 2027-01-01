@@ -360,10 +360,14 @@ Pass action_step(Result& r, Menu& m, bool lost, uint32_t action) {
          xy_forever::usb_menu::test_mods_in()))
         action = uint32_t(Action::apply);
     const bool boots = xyf::menu::boots(Action(action)); // or its plan alone: held back the same
+#if defined(XYF_SIM)
+    const bool offer_read = app.screen == xyf::menu::Screen::main; // the repair's offer is Home's line
+#endif
     if (boots) app.screen = xyf::menu::Screen::main; // from any page: what holds it back, or its end, shows there
 #if defined(XYF_SIM)
     if (boots && xyf_sim::ble_blocked()) {
-        m.status = xyf_sim::ble_blocked();
+        m.status = offer_read ? xyf_sim::ble_repair() : xyf_sim::ble_blocked();
+        if (!xyf_sim::ble_blocked()) xyf::menu::pass_line(app, m.status); // done: no failure's line
         dirty = 1;
         return pass_on;
     }

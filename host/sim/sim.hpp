@@ -10,6 +10,7 @@
 namespace xyf_sim {
 void ble_startup();
 const char* ble_blocked();
+const char* ble_repair(); // the owner's yes, where the blocked line offers a repair: its result's line
 void* host_mapped(uint32_t address);          // emulated memory (or a fake address); aborts if unmapped
 extern uintptr_t sdram_base;                  // the address window once mapped (0 before): SDRAM without a call
 inline void* host(uint32_t address) {

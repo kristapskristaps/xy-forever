@@ -14,6 +14,7 @@ from conftest import verified_build
 
 from xy_forever import usb_proto as P
 from xyf_dev import sim
+from xyf_dev.host import xyf_host
 
 
 def native(*args):
@@ -60,6 +61,13 @@ class Board(T.Driver):
     def command(self, cmd):
         self.assertTrue(self.sim.control(cmd)['ok'])
         self.sim.advance(4500)
+        return self.sim.control('ble status')
+
+    def button_4(self):
+        for down in (1, 0):
+            self.sim.control(f'realkey {xyf_host.KEYS["m4"]} {down}')
+            self.sim.advance(200)
+        self.sim.advance(5000)
         return self.sim.control('ble status')
 
 
@@ -128,11 +136,11 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertTrue(self.sim.status()['listening'])
         self.assertEqual(self.journal.read_bytes(), stored)
         self.assertEqual(self.sim.status()['boot_writes'], 0)
-        # The owner asks: written again, whatever the limit says, and the OS can start.
-        dev.t.close()
-        result = self.command('ble update')
+        # The owner's yes, on the screen that offers it: written again, whatever the limit says, and the OS can start.
+        result = self.button_4()
         self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
-        self.command('power plain')
+        self.assertTrue(self.sim.status()['listening'])
+        self.button_4()
         self.assertEqual(self.sim.status()['b'], 'os')
 
     def test_a_chip_without_an_application_is_repaired_whatever_became_of_the_job(self):
@@ -152,7 +160,7 @@ class BluetoothTest(Board, unittest.TestCase):
                 self.assertEqual((result['result'], result['prepares'], result['exits']), (expected, 0, 0))
                 self.assertTrue(self.sim.status()['listening'])
                 self.assertEqual(self.chip.read_bytes(), chip)
-                result = self.command('ble update')
+                result = self.button_4()
                 self.assertEqual((result['result'], result['prepares']), (2, 1))
                 self.assertEqual(self.command('power plain')['result'], 0)
                 self.assertEqual(self.sim.status()['b'], 'os')

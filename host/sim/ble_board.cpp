@@ -17,6 +17,7 @@ namespace {
 using namespace bluetooth;
 
 const char* blocked = nullptr; // why no OS starts
+bool offered = false;          // button 4 on Home repairs the chip
 const U32 address = 0x11b0128c;
 
 Load read_file(const std::string& path, Bytes& out, size_t max) {
@@ -127,7 +128,7 @@ struct Board : Model {
     }
 };
 
-enum Action { resume = 0, probe = 1, update = 2, official = 3 };
+enum Action { resume = 0, probe = 1, update = 2, official = 3, repair = 4 };
 Result start(Board& board, int action) {
     Media& media = board.media;
     const std::string input = std::string(shared->bootpart) + ".ble-input";
@@ -135,7 +136,7 @@ Result start(Board& board, int action) {
     const Load chip = read_file(board.chip, media.flash, media.flash.size());
     if (chip == Load::failed || media.flash.size() != Media().flash.size()) return Result::media;
     bool real = journal == Load::present && media.journal.size() > 24 && media.journal[24] == 1;
-    if (action >= update) real = action == official;
+    if (action >= update) real = action == official || (action == repair && access(input.c_str(), F_OK) == 0);
     if (real) board.pin = &official_102;
     Bytes scratch(image_bytes);
     Task task = Task::startup;
@@ -167,12 +168,20 @@ void work(int action) {
     shared->ble_marker = board.marker();
     shared->ble_result = int(result);
     log("Bluetooth: %s, %u prepares, %u chunks, %u exits", message(result), board.prepares, board.chunks, board.exits);
+    offered = repairable(result);
     blocked =
         result == Result::idle || result == Result::probed || result == Result::verified ? nullptr : message(result);
     if (blocked) board.show(blocked);
 }
 }
 const char* ble_blocked() { return blocked; }
+const char* ble_repair() {
+    if (!offered) return blocked;
+    blocked = nullptr;
+    w32(address, 0); // set by this boot's own try
+    work(repair);
+    return blocked ? blocked : message(Result::verified);
+}
 
 void ble_startup() {
     const int action = shared->ble_task.exchange(0);
