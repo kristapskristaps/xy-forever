@@ -81,7 +81,7 @@ struct Board : Model {
         if (const char* path = std::getenv("XYF_SIM_PICTURES")) {
             static uint16_t fb[xyf::gfx::framebuffer_halfwords];
             xyf::ui::draw_message(fb, "Bluetooth", blocked ? xyf::ui::picture_wrong : xyf::ui::picture_wait, line,
-                                  blocked ? "OS start stopped." : "Keep power connected.", nullptr, nullptr, nullptr);
+                                  blocked ? "OS start stopped." : "", nullptr, nullptr, nullptr);
             const uint32_t stamp[2] = {uint32_t(shared->clock_ns.load() / 1000000), 0};
             if (FILE* file = std::fopen(path, "ab")) {
                 std::fwrite(stamp, sizeof(stamp), 1, file);

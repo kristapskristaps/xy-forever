@@ -312,7 +312,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (unfinished) {
         io.mark(pending);
         if (io.marker() != pending) return Result::conflict;
-        io.show("Finishing Bluetooth update...");
+        io.show("Finishing Bluetooth update: keep the OP-XY on");
     }
     const bool asks = task == Task::startup && !unfinished; // a query changes nothing and needs no power
     if (!asks && !io.powered()) return Result::battery;
@@ -350,7 +350,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (!save(io, job, pin, image)) return Result::media;
     io.mark(pending);
     if (io.marker() != pending) return Result::conflict;
-    if (!unfinished) io.show("Updating Bluetooth...");
+    if (!unfinished) io.show("Updating Bluetooth: keep the OP-XY on");
     if (!link.open()) return Result::peer;
     if (!link.program(product, image)) return Result::transfer;
     return finish(io, link, job, pin, image, true);

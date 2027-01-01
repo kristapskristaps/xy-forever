@@ -63,6 +63,7 @@ struct Platform {
     virtual bool powered() = 0;
     virtual U32 marker() = 0;
     virtual void mark(U32 value) = 0;
+    // Stays on the screen until the next line or the end of run().
     virtual void show(const char* line) = 0;
     virtual void progress(U32 acknowledged_bytes) = 0;
     virtual bool send(const Wire& wire) = 0;

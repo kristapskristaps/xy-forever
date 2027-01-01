@@ -1,6 +1,7 @@
 """Offline only. A native virtual peer in CI, plus the complete two-processor simulator with stock fixtures."""
 
 import hashlib
+import re
 import struct
 import subprocess
 import unittest
@@ -9,6 +10,7 @@ import pytest
 import test_sim_device_uninstall as U
 import test_sim_stock_writer as W
 import test_simulator as T
+import ui_preview
 import xyf_hosttest
 from conftest import verified_build
 
@@ -46,6 +48,15 @@ def test_bluetooth_protocol_and_sampled_cuts():
 )
 def test_bluetooth_recovery(case, request):
     native('--case', str(request.node.callspec.indices['case'] + 1))
+
+
+@pytest.mark.gate
+def test_the_lines_shown_while_the_chip_is_written_say_keep_it_on_and_fit():
+    source = (T.ROOT / 'native/ble_update.cpp').read_text()
+    lines = re.findall(r'io\.show\("(.*?)"\)', source)
+    assert len(lines) == 2
+    for line in lines:
+        assert line.endswith('keep the OP-XY on') and ui_preview.build().ui_width(line.encode()) <= 434
 
 
 class Board(T.Driver):
@@ -130,7 +141,7 @@ class BluetoothTest(Board, unittest.TestCase):
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares'], result['exits']), (5, 0, 0))
         stored = self.journal.read_bytes()
-        self.assertIn('Finishing Bluetooth update...', (self.dir / 'log.txt').read_text())
+        self.assertIn('Finishing Bluetooth update: keep the OP-XY on', (self.dir / 'log.txt').read_text())
         self.assertIn('Bluetooth repair failed', (self.dir / 'log.txt').read_text())
         dev = self.connect(startup_ready=True)
         for kind, payload in [(P.CONTINUE, b''), (P.ids.LIBRARY_BOOT, b'opxy-121\0'), (P.REBOOT, struct.pack('<I', 1))]:

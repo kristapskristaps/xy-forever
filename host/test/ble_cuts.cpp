@@ -75,7 +75,7 @@ struct Sweep : Rig {
             assert(result == Result::idle && chip.application && after.updated() && !after.changes);
         } else {
             if (result != Result::verified) std::fprintf(stderr, "cut %s %u: %s\n", name, number, message(result));
-            assert(result == Result::verified && after.screen == "Finishing Bluetooth update...");
+            assert(result == Result::verified && after.screen == "Finishing Bluetooth update: keep the OP-XY on");
             // Once its loader says 1.0.2, a power cut never costs another write.
             assert(after.prepares == (updated() ? 0u : 1u));
             after.confirmed();
