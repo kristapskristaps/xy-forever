@@ -3,6 +3,21 @@ std::string command(const std::string& line, bool& quit, int client) {
     char verb[32] = {0}, name[32] = {0};
     long long value = 0;
     const int n = sscanf(line.c_str(), "%31s %31s %lld", verb, name, &value);
+    if (n == 2 && !strcmp(verb, "ble")) {
+        if (!strcmp(name, "status")) {
+            char text[256];
+            snprintf(text, sizeof(text), R"({"ok":true,"result":%d,"prepares":%d,"chunks":%d,"exits":%d,"marker":%d})",
+                     shared->ble_result.load(), shared->ble_prepares.load(), shared->ble_chunks.load(),
+                     shared->ble_exits.load(), shared->ble_marker.load());
+            return text;
+        }
+        int task = !strcmp(name, "probe") ? 1 : !strcmp(name, "update") ? 2 : !strcmp(name, "official") ? 3 : 0;
+        if (!task || !shared->b_listening || shared->rw_open || shared->partition) return R"({"ok":false})";
+        shared->ble_result = -1;
+        shared->ble_task = task;
+        power_cycle(true, "Bluetooth simulation");
+        return R"({"ok":true})";
+    }
     if (n >= 1 && !strcmp(verb, "status")) return status_json();
     if (n >= 1 && !strcmp(verb, "quit")) {
         quit = true;
@@ -175,6 +190,8 @@ std::string command(const std::string& line, bool& quit, int client) {
                       {"rename_fault_kind", &shared->rename_fault_kind},
                       {"log_open_passes", &shared->log_open_passes},
                       {"ask", &shared->ask},
+                      {"ble_fault", &shared->ble_fault},
+                      {"ble_cut", &shared->ble_cut},
                       {"battery_turns", &shared->battery_turns}};
         for (auto& f : fields)
             if (!strcmp(f.name, name)) {

@@ -65,6 +65,7 @@ void load_stock(bool fresh, bool fresh_sdram) {
 // peer_services capture_state, cold_heap inspect, retained_lookup), as the device's cold-entry reports showed it.
 void cold_state(int which, bool power_on, bool play) {
     otp_start();                                      // stock may have initialized B's OTP before XY Forever
+    if (which == 1) w32(0x11b0128cu, 0); // stock reloads idle metadata, even after a cut
     w8(0x8807cac4u, uint8_t(which));                    // role
     w32(0x88a1cdb4u, 0x10);                             // the PSoC's power state: on
     w8(0x88a1f3bcu, 0);

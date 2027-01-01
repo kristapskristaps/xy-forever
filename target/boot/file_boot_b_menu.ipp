@@ -221,6 +221,14 @@ bool role1_menu_boot(U32& bytes) {
         } // bounded by handshake_ms
     }
     if (!b_lost) r.link_ms = now();
+#if defined(XYF_SIM)
+    // No device adapter. Run before the default, setup and converge decisions, including on PLAY.
+    if (!b_lost) xyf_sim::ble_startup();
+    if (xyf_sim::ble_blocked()) {
+        r.menu.play = 1;
+        b_failed = 1;
+    }
+#endif
     // check the default first; if it can't boot, open the menu (like a
     // BIOS) with the reason; every menu choice is checked before it boots, and a
     // failed choice returns to the menu with a message. Only a checked image boots.
@@ -282,6 +290,9 @@ bool role1_menu_boot(U32& bytes) {
         b_session = 0;
         r.menu.menu_ms = now();
         if (b_lost || !b_choice) break; // link lost, or the menu ended without a choice
+#if defined(XYF_SIM)
+        if (xyf_sim::ble_blocked()) continue; // last gate for all menu selections, including host boots
+#endif
         while (b_fetching && !b_lost) b_fetch_step(session); // a choice before A answered: its answer first
         // (and the repair's, when that answer asked again)
         if (b_lost) break;

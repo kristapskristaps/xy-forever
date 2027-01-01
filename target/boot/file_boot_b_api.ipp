@@ -115,6 +115,9 @@ uint32_t storage_view() {
 // Home's bottom line: only what the owner has to do or know beside storage's state, which the header says whole
 // (menu_view storage_detail).
 const char* status() {
+#if defined(XYF_SIM)
+    if (const char* reason = xyf_sim::ble_blocked()) return reason;
+#endif
     if (b_lost) return "Turn the OP-XY off and on."; // the menu (USB) stays
     if (storage_view() == xyf::menu::storage_unavailable) return "Turn it off and on, or hold COM at power-on.";
     if (const char* off = usb_menu::usb_notice()) return off;    // 097: the menu came up without USB

@@ -361,6 +361,13 @@ Pass action_step(Result& r, Menu& m, bool lost, uint32_t action) {
         action = uint32_t(Action::apply);
     const bool boots = xyf::menu::boots(Action(action)); // or its plan alone: held back the same
     if (boots) app.screen = xyf::menu::Screen::main; // from any page: what holds it back, or its end, shows there
+#if defined(XYF_SIM)
+    if (boots && xyf_sim::ble_blocked()) {
+        m.status = xyf_sim::ble_blocked();
+        dirty = 1;
+        return pass_on;
+    }
+#endif
     if (lost && boots) {
         m.status = " "; // the status line shows the lost link
         return pass_next;

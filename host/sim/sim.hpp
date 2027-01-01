@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <type_traits>
 namespace xyf_sim {
+void ble_startup();
+const char* ble_blocked();
 void* host_mapped(uint32_t address);          // emulated memory (or a fake address); aborts if unmapped
 extern uintptr_t sdram_base;                  // the address window once mapped (0 before): SDRAM without a call
 inline void* host(uint32_t address) {

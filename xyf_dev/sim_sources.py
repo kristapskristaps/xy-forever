@@ -44,6 +44,8 @@ TARGET_SOURCES = (
     'usb/mtp_session',
 )
 NATIVE_SOURCES = (
+    'ble_wire',
+    'ble_update',
     'ldr',
     'hash',
     'json',
@@ -60,4 +62,16 @@ NATIVE_SOURCES = (
     'fat_volume',  # FatFs, /fat32's provider on A
 )  # the MTP responder; not memory.cpp: the host's libc serves memcpy and the rest (its byte loops took every copy, the
 # stock image's at each processor start among them, a byte at a time)
-SIM_SOURCES = ('clock', 'runtime', 'link', 'stock', 'devices', 'key_ui', 'frame', 'boot', 'stage2')
+SIM_SOURCES = (
+    'clock',
+    'runtime',
+    'link',
+    'stock',
+    'devices',
+    'key_ui',
+    'frame',
+    'boot',
+    'stage2',
+    'ble_model',
+    'ble_board',
+)

@@ -613,6 +613,12 @@ static U32 home_receive_chunk() {
                 if (!s2_tried) stage2_load(); // once per boot, before the reply
             hello(seq);
         } else if (!home_greeted) status_only(type, seq, P::s_state);
+#if defined(XYF_SIM)
+        else if (xyf_sim::ble_blocked() && (type == P::t_continue || type == P::t_library_boot ||
+                                            type == P::t_menu_converge || type == P::t_reboot || type == P::t_install ||
+                                            type == P::t_uninstall || type == P::t_uninstall_start))
+            status_only(type, seq, P::s_refused);
+#endif
         else if (off) status_only(type, seq, P::s_serial_off); // answered at once, nothing done
         else if (!c && !stage2_loaded()) status_only(type, seq, P::s_unsupported); // busy or not
         else if (boot_refuses(type, answers)) status_only(type, seq, P::s_booting); // a boot runs
