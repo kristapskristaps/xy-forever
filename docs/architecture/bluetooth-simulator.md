@@ -64,6 +64,7 @@ install) keep its RAM: an open session stays open and sends no greetings. A repl
 
 - Outside a session it greets every 100 ms. What nobody reads waits in its 1024-byte buffer, which starts over when
   full, so the first frame is damaged. Each start reads the port 1.6 s after the chip started.
+- The application's answer ends with an address, a serial, a name and a product code, unescaped.
 - A cut inside an erase or a word leaves any bits.
 - The finish compares a checksum of the bytes received. It doesn't read the flash.
 - Exit outside a session jumps into the flash without a check. Inside one without a record it turns the chip off until

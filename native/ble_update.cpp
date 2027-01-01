@@ -120,40 +120,30 @@ Version version(const Byte* p, U32 n) {
     if (equals(p, n, "65535.65535.65535+65535") || equals(p, n, "1.0.65535+65535")) return Version::none;
     return Version::unknown;
 }
-// Reject ambiguous identity, even on retries. What a version permits is the caller's.
+// The value behind this key, which must come next: up to the next ';' or the end.
+bool field(const Frame& f, U32& at, const char* key, const Byte*& value, U32& size) {
+    for (; *key; ++key, ++at)
+        if (at >= f.size || f.data[at] != Byte(*key)) return false;
+    value = f.data + at;
+    for (size = 0; at < f.size && f.data[at] != ';'; ++at) ++size;
+    ++at;
+    return true;
+}
+// Every official application and loader starts its answer with these keys, in this order. What the owner can set (the
+// name) and what may be erased (the serial) comes after them, unescaped. So only the start counts: nothing behind it
+// can add to these keys, change or hide them, and an answer that starts otherwise is refused.
 bool metadata(const Frame& f, Identity& out) {
-    U32 seen = 0, n = f.size;
-    if (n && !f.data[n - 1]) --n;
+    const Byte* v;
+    U32 n, at = 0;
+    if (!field(f, at, "mode:", v, n)) return false;
+    out.loader = equals(v, n, "bootloader");
+    if (!out.loader && !equals(v, n, "normal")) return false;
+    if (!field(f, at, "product:", v, n) || !equals(v, n, "OP-XY")) return false;
+    if (!field(f, at, "sw_version:", v, n) || !n) return false;
     for (U32 i = 0; i < n; ++i)
-        if (f.data[i] < 32 || f.data[i] > 126) return false;
-    for (U32 at = 0; at < n;) {
-        const U32 key = at;
-        while (at < n && f.data[at] != ':' && f.data[at] != ';') ++at;
-        if (at == n || key == at || f.data[at] != ':') return false;
-        const U32 k = at - key, begin = ++at;
-        while (at < n && f.data[at] != ';') ++at;
-        const Byte *name = f.data + key, *v = f.data + begin;
-        const U32 len = at - begin;
-        U32 bit = 0;
-        if (equals(name, k, "mode")) {
-            bit = 1;
-            out.loader = equals(v, len, "bootloader");
-            if (!out.loader && !equals(v, len, "normal")) return false;
-        } else if (equals(name, k, "product")) {
-            bit = 2;
-            if (!equals(v, len, "OP-XY")) return false;
-        } else if (equals(name, k, "sw_version")) {
-            bit = 4;
-            out.version = version(v, len);
-        } else if (equals(name, k, "bl_version")) {
-            bit = 8;
-            if (!equals(v, len, "1000.0.10+0")) return false;
-        }
-        if (seen & bit) return false;
-        seen |= bit;
-        ++at;
-    }
-    return (seen & 7) == 7 && (!out.loader || (seen & 8));
+        if ((v[i] < '0' || v[i] > '9') && v[i] != '.' && v[i] != '+') return false;
+    out.version = version(v, n);
+    return !out.loader || (field(f, at, "bl_version:", v, n) && equals(v, n, "1000.0.10+0"));
 }
 
 // A start's end. waiting: the exit that starts the application wasn't sent.

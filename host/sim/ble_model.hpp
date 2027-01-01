@@ -68,6 +68,8 @@ public:
     U32 changes = 0; // commands other than a query
     U32 save_ms = 3500; // how long a journal write takes
     bool reads_on = true; // the port is read meanwhile, as Platform::replace asks
+    // What the owner and the factory stored: the application puts both in its answer as they are.
+    std::string name = "OP-XY", serial = "XXXXXXXX";
     Byte mixed_runs = 0; // Chip::runs of an application that is neither version whole
     bool power = true;
     std::string screen;

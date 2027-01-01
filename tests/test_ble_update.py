@@ -39,6 +39,7 @@ def test_bluetooth_protocol_and_sampled_cuts():
         'a torn version is written again',
         'an application that does not start is written again',
         'the old application running without its record is updated',
+        'the name and serial in the answer change nothing',
     ],
 )
 def test_bluetooth_recovery(case, request):

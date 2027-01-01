@@ -121,12 +121,13 @@ void Model::info(Byte route) {
         v[2] = fault == Fault::wrong_runtime ? 1 : chip.runs;
     } else if (valid())
         for (U32 i = 0; i < 4; ++i) v[i] = p[i * 2] | U32(p[i * 2 + 1]) << 8;
-    char text[160];
+    char text[250];
     const bool application = chip.application;
+    const std::string own = ";mac:AA_BB_CC_DD_EE_FF;serial:" + serial + ";name:" + name + ";sku:TE033AS001";
     const int n = std::snprintf(text, sizeof(text), "mode:%s;product:%s;sw_version:%u.%u.%u+%u%s",
                                 application ? "normal" : "bootloader", fault == Fault::foreign ? "other" : "OP-XY",
                                 unsigned(v[0]), unsigned(v[1]), unsigned(v[2]), unsigned(v[3]),
-                                application                  ? "" :
+                                application                  ? own.c_str() :
                                 fault == Fault::wrong_loader ? ";bl_version:900.0.1+0;boot_slot:0" :
                                                                ";bl_version:1000.0.10+0;boot_slot:0");
     emit(route, 10, reinterpret_cast<const Byte*>(text), U32(n));

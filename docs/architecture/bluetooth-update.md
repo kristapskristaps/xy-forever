@@ -24,6 +24,10 @@ The port is read meanwhile. Writes to simulated Nordic flash (`.ble-chip`) are s
 The chip's answer decides. The job only says what was being done. Every start asks for the version first; a running
 application is sent back to its loader when there is work, because only the loader knows what the flash holds.
 
+Only the start of an answer counts: mode, product, version, and the loader's own version, in the order every official
+application and loader writes them. An answer that starts otherwise is refused. The application's serial and the owner's
+name come later and may hold anything, `;` or `sw_version:` too.
+
 | The loader says | No job, or complete | Unfinished | Damaged job | The owner asks |
 |---|---|---|---|---|
 | 1.0.2+0 | nothing | start it; if that failed before: write, up to three tries | blocked, repair offered | write |

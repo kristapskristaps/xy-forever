@@ -456,6 +456,35 @@ void old_application(const Bytes& image, const hash::Digest& pin) {
     cold.confirmed();
 }
 
+// 7: the application's answer ends with the serial and the owner's name, as they are.
+void names(const Bytes& image, const hash::Digest& pin) {
+    const std::string erased(18, '\xff'), said = ";mode:bootloader;product:other;bl_version:1;sw_version:";
+    for (const std::string& name : {std::string("Zo\xc3\xab"), std::string("a;b"), std::string(";"), std::string(),
+                                    std::string("sw_version:"), said + "9.9.9+9", said + "1.0.1+0"})
+        for (const std::string& serial : {std::string("XXXXXXXX"), erased}) {
+            Media media;
+            Rig named(media, image, pin);
+            named.name = name;
+            named.serial = serial;
+            named.leave();
+            assert(named.boot(Task::update) == Result::verified);
+            named.confirmed();
+            Media newer; // a name that says 1.0.1 hides no newer version, and one that says 1.0.2 completes nothing
+            version(newer, 7);
+            newer.flash[16] ^= 1;
+            Rig other(newer, image, pin);
+            other.name = name;
+            other.mixed_runs = 7;
+            other.leave();
+            assert(other.boot(Task::update) == Result::conflict && !other.changes && !other.writes);
+            Media unproven;
+            Rig wrong(unproven, image, pin);
+            wrong.name = said + "1.0.2+0";
+            wrong.fault = Fault::wrong_runtime;
+            assert(wrong.boot(Task::update) == Result::unconfirmed && unproven.journal[5] == unstarted);
+        }
+}
+
 void wire() {
     const Byte greeting[] = {2, 49, 5, 5, 1, 187, 103, 0}; // independent frame vector
     Wire w;
@@ -481,7 +510,7 @@ void wire() {
 }
 }
 using Case = void (*)(const Bytes&, const hash::Digest&);
-const Case cases[] = {dead_ends, queued, false_done, torn, unstartable, old_application};
+const Case cases[] = {dead_ends, queued, false_done, torn, unstartable, old_application, names};
 // Nothing: the protocol and a sample of the cuts. --case N: one of the cases, from 1. --all PART PARTS [IMAGE]: that part of every cut.
 int main(int argc, char** argv) {
     const std::string mode = argc > 2 ? argv[1] : "";
