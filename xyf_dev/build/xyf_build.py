@@ -60,6 +60,7 @@ MODES = (
     'xyf-uninstall-rehearsal',
     # The failure test of the start without a restart (HAND_OVER_FAULTS_MODE).
     'xyf-hand-over-faults',
+    'xyf-ble-probe',
 )
 MANIFEST_SCHEMA = 2  # 2: no build number; version and image. --verify refuses another schema.
 
@@ -307,7 +308,21 @@ def check_mtp_usb(boot, targets):
 # (called only by 88a2123c, selector 0x13 with a 16-byte in/out buffer) and 04000050 (never called
 # by the 1.2.1 bootloader: unknown, the likeliest place of an OTP program entry). Writing OTP is
 # a brick path (SAFETY.md).
+BLE_PROBE_MODE = 'xyf-ble-probe'
+BLE_UART_CALLS = {'11a049aa', '11a04b42', '11a04b88', '11a04c80'}
+BLE_PROBE_OBJECTS = ('ble_uart', 'ble_wire')
 FORBIDDEN_TARGETS = {
+    # Stock Nordic dispatch, update and exit paths. Only the diagnostic may call raw UART1.
+    '11a09582',
+    '88a26e7e',
+    '88a26f5e',
+    '88a23a28',
+    '88a2366a',
+    '88a2374c',
+    '88a2383e',
+    '11a07412',
+    '88a2411a',
+    '88a3561e',
     '11a062c6',
     '11a06376',
     '11a06470',
@@ -871,6 +886,16 @@ def verify(out, boot):
     rom = {t for t in targets if re.fullmatch(r'[0-9a-f]{8}', t) and BOOT_ROM[0] <= int(t, 16) < BOOT_ROM[1]}
     rom |= raw.rom_references()
     check_hand_over(raw, symbols)
+    probe = mode == BLE_PROBE_MODE
+    require(has('ble_uart') == probe, 'Wrong Bluetooth diagnostic linkage')
+    require(not has('xyf_core3ble3run') and not has('official_102'), 'Bluetooth writer linked')
+    if probe:
+        check_spans(boot, parse_spans(target_source('ble_uart.cpp'), 7, 'Bluetooth UART'), 'Bluetooth UART')
+        require(BLE_UART_CALLS <= targets, 'Incomplete Bluetooth serial binding')
+        check_scoped_calls(raw, BLE_UART_CALLS, 'ble_uart', ('ble_uart',), 'Bluetooth UART')
+        allowed_targets |= BLE_UART_CALLS
+    else:
+        require(not targets & BLE_UART_CALLS, 'Bluetooth UART outside diagnostic')
     allowed_targets |= set(HAND_OVER_TARGETS)
     rom.discard('04000008')  # its stub alone
     require(
@@ -1096,7 +1121,10 @@ def build(out, boot, mode):
     compile_module(jobs, mode)
     compile_descriptor(jobs)
     jobs.assembly('entry', SOURCE / 'target/boot/storage_probe_entry.s')
-    jobs.link('module', MODULE, WIDE_STACK, 'xy_forever_cold_entry', MODULE_OBJECTS)
+    if mode == BLE_PROBE_MODE:
+        jobs.cpp('ble_uart', SOURCE / 'target/ui/ble_uart.cpp')
+        jobs.cpp('ble_wire', SOURCE / 'native/ble_wire.cpp')
+    jobs.link('module', MODULE, WIDE_STACK, 'xy_forever_cold_entry', module_objects(mode))
     module, _ = verify_elf(out)
     build_stage2(jobs)
     candidate = package(module, MODULE)
@@ -1121,6 +1149,8 @@ def start_jobs(out, compiler, tools, mode):
         flags = [*flags, *(SIGNAL_DEFINES if mode == SIGNAL_MODE else FRAMES_DEFINES)]
     if mode in REHEARSAL_IN:
         flags = [*flags, *REHEARSAL_DEFINES]
+    if mode == BLE_PROBE_MODE:
+        flags = [*flags, '-DXYF_BLE_PROBE=1']
     if mode == HAND_OVER_FAULTS_MODE:
         flags = [*flags, *HAND_OVER_FAULTS_DEFINES]
     return Jobs(out, compiler, tools, commands, flags, GC_MODULES)
@@ -1271,6 +1301,10 @@ MODULE_OBJECTS = (
 )
 
 
+def module_objects(mode):
+    return MODULE_OBJECTS + (BLE_PROBE_OBJECTS if mode == BLE_PROBE_MODE else ())
+
+
 def build_stage2(jobs):
     """The product's stage 2 (ABI 3): a freestanding image at the window start, packed as main.xys2 (device path
     /yaffs2/xy-forever/stage2/main.xys2) for this stage 1."""
@@ -1315,7 +1349,7 @@ def build_manifest(out, mode, jobs, hashes, candidate, module):
         artifact_sha256=artifacts,
         toolchain_root=str(jobs.compiler['root']),
         compiler_flags=jobs.flags,
-        native_linked_objects=MODULE_OBJECTS,
+        native_linked_objects=module_objects(mode),
         cold_stack=[hex(WIDE_STACK), hex(WIDE_STACK_END)],
         limits=[
             'Not hardware-qualified by building: install over USB only after --verify and the test suite',
@@ -1377,6 +1411,13 @@ def main():
         action='store_const',
         const=HAND_OVER_FAULTS_MODE,
         help='Device test: the product plus diag.hand_over_fault, a step of the start without a restart that fails; never the product',
+    )
+    modes.add_argument(
+        '--xyf-ble-probe',
+        dest='mode',
+        action='store_const',
+        const=BLE_PROBE_MODE,
+        help='Supervised Bluetooth mode check on PLAY + SHIFT at power-on, no writer',
     )
     args = parser.parse_args()
     require(args.verify or args.mode, 'Choose a build mode (normally --xyf-product)')

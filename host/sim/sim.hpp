@@ -9,6 +9,8 @@
 #include <type_traits>
 namespace xyf_sim {
 void ble_startup();
+void ble_diagnostic(int result, uint32_t sent);
+uint64_t ble_serial(uint32_t address, const uint64_t* args);
 const char* ble_blocked();
 const char* ble_repair(); // the owner's yes, where the blocked line offers a repair: its result's line
 void* host_mapped(uint32_t address);          // emulated memory (or a fake address); aborts if unmapped

@@ -1,3 +1,6 @@
+#if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
+#include "ui/ble_uart.hpp"
+#endif
 #include "boot/cold_layout.hpp"
 #include "platform/hw.hpp"
 #include "platform/stack_mark.hpp"

@@ -19,6 +19,7 @@ USB_MODES = (
     'xyf-signal',
     'xyf-uninstall-rehearsal',
     'xyf-hand-over-faults',
+    'xyf-ble-probe',
 )
 
 

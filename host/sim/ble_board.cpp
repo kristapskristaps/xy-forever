@@ -174,6 +174,63 @@ void work(int action) {
     if (blocked) board.show(blocked);
 }
 }
+// Exercise the same raw binding as Blackfin. Split every reply, even the greeting.
+namespace {
+Media uart_media;
+Model diagnostic(uart_media);
+Model* peer = &diagnostic;
+Wire incoming;
+U32 offset = 0;
+}
+uint64_t ble_serial(uint32_t address, const uint64_t* args) {
+    constexpr U32 u = 0x88a3e014u + 0x80f8;
+    if (role != 1 || args[0] != u) crash("wrong Bluetooth port");
+    if (address == 0x11a049aau) {
+        if (r8(u + 12) || args[1] != 1 || args[2] != 1000000 || args[3] != 1) crash("bad Bluetooth open");
+        w8(u + 12, 1);
+        peer->fault = Fault(shared->ble_fault.load());
+        peer->pass(5100);
+        return 1;
+    }
+    if (!r8(u + 12)) crash("Bluetooth UART closed");
+    if (address == 0x11a04c80u) {
+        w8(u + 12, 0);
+        return 0;
+    }
+    if (address == 0x11a04b42u) {
+        Wire tx;
+        if (args[3] || args[2] > sizeof(tx.data)) crash("invalid Bluetooth enqueue");
+        tx.size = U32(args[2]);
+        std::memcpy(tx.data, reinterpret_cast<const Byte*>(args[1]), tx.size);
+        if (!peer->send(tx) || peer->unsafe) crash("unsafe UART command");
+        return 0;
+    }
+    if (offset == incoming.size) {
+        if (!peer->receive(incoming, 1)) {
+            idle_pause(device_cycles() + 400000);
+            return 0;
+        }
+        offset = 0;
+    }
+    const U32 n = incoming.size - offset < 5 ? incoming.size - offset : 5;
+    Byte* buffer = static_cast<Byte*>(host(r32(u + 0x24)));
+    std::memcpy(buffer, incoming.data + offset, n);
+    *reinterpret_cast<const Byte**>(args[1]) = buffer;
+    *reinterpret_cast<U32*>(args[2]) = n;
+    offset += n;
+    return 0;
+}
+void ble_diagnostic(int result, uint32_t sent) {
+    if (diagnostic.prepares || diagnostic.chunks || diagnostic.chip.application || diagnostic.exits > 1 ||
+        diagnostic.commands != sent || r8(0x88a3e014u + 0x80f8 + 12))
+        crash("Bluetooth mode check left an unsafe state");
+    log("Bluetooth UART: %d after %u commands", result, sent);
+    shared->ble_result = result;
+    shared->ble_prepares = diagnostic.prepares;
+    shared->ble_chunks = diagnostic.chunks;
+    shared->ble_exits = diagnostic.exits;
+    shared->ble_marker = r32(address);
+}
 const char* ble_blocked() { return blocked; }
 const char* ble_repair() {
     if (!offered) return blocked;
@@ -185,6 +242,7 @@ const char* ble_repair() {
 
 void ble_startup() {
     const int action = shared->ble_task.exchange(0);
+    if (action == 5) return; // the physical chord in devices.cpp requests the diagnostic
     const std::string path = shared->bootpart;
     // Ordinary simulator boots without Bluetooth fixtures have no serial or storage side effects.
     struct stat st;

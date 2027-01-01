@@ -144,6 +144,15 @@ void cold_state(int which, bool power_on, bool play) {
         w8(frame + 2, 0x42);
         w8(frame + 3, 0x0a);
         if (play) w8(frame + 4 + 51 / 8, uint8_t(1u << (51 % 8)));
+        if (shared->ble_task == 5) w8(frame + 4 + 55 / 8, r8(frame + 4 + 55 / 8) | 0x80);
+        constexpr uint32_t h = 0x88a3e014u, u = h + 0x80f8;
+        w32(h, 0x88a24220u);
+        w32(h + 0x80f0, u);
+        w32(u, 0x11b0122cu);
+        w32(u + 0x18, 0x2000);
+        w32(u + 0x1c, 0x88800000u);
+        w32(u + 0x20, 0x1000);
+        w32(u + 0x24, 0x88802000u);
         // The stock PSoC receive queue's indexes as the device showed them idle in the menu (25/25).
         w32(xy_forever::knob_input::read_index, 25);
         w32(xy_forever::knob_input::write_index, 25);

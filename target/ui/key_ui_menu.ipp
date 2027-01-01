@@ -482,6 +482,12 @@ bool menu_pass(Result& r, Menu& m) {
     XYF_LAP(lap_knobs);
     xyf::battery::pass(xy_forever::usb_menu::usb_resets(), // its answers came with the knobs' frames
                        !app_action && !boot_waits && xy_forever::usb_menu::usb_quiet());
+#if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
+    if (const char* line = xyf::ble_uart::pass()) {
+        m.status = line;
+        dirty = 1;
+    }
+#endif
     held_step(r);
     if (home_step(r)) return false;
     XYF_LAP(lap_receive);

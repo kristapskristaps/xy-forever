@@ -130,9 +130,11 @@ template<class Port> struct Serial {
     // The first hardware test is narrower than launching the application. Require the known loader on this
     // very start. One exit, inside the session only, then prove we are back in the same loader.
     Result probe() {
-        if (io.marker() || !io.powered()) return Result::battery;
+        if (io.marker()) return Result::conflict;
+        if (!io.powered()) return Result::battery;
         if (!holds(Version::original) || !greet(0xbb)) return Result::peer;
-        if (io.marker() || !io.powered()) return Result::battery;
+        if (io.marker()) return Result::conflict;
+        if (!io.powered()) return Result::battery;
         if (!open() || !holds(Version::original)) return Result::peer;
         if (!command(0x18) || !greet(0xbb) || !holds(Version::original)) return Result::unconfirmed;
         return Result::probed;

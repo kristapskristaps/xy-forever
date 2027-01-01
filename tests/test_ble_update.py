@@ -88,6 +88,26 @@ class Board(T.Driver):
 @pytest.mark.gate
 @unittest.skipIf(T.UNAVAILABLE, T.UNAVAILABLE)
 class BluetoothTest(Board, unittest.TestCase):
+    def test_uart_diagnostic_uses_the_key_snapshot_and_fresh_power(self):
+        for fault, power, expected, commands in (
+            (0, 'battery 80 600', 1, 6),
+            (0, 'battery 29 600', 6, 0),
+            (0, 'battery none', 6, 0),
+            (4, 'battery 80 600', 7, 1),
+            (21, 'battery 80 600', 7, 3),
+        ):
+            self.sim.set('ble_fault', fault)
+            self.assertTrue(self.sim.control(power)['ok'])
+            self.assertTrue(self.sim.control('ble uart')['ok'])
+            self.sim.advance(12000)
+            result = self.sim.control('ble status')
+            log = (self.dir / 'log.txt').read_text()
+            self.assertEqual(result['result'], expected, log[-1800:])
+            self.assertIn(f'Bluetooth UART: {expected} after {commands} commands', log)
+            self.assertEqual((result['prepares'], result['chunks'], result['marker']), (0, 0, 0))
+            self.assertEqual(result['exits'], int(expected == 1))
+            self.assertFalse(self.journal.exists())
+
     def test_probe_and_power_gate(self):
         probe = self.command('ble probe')
         self.assertEqual((probe['result'], probe['prepares'], probe['exits'], probe['marker']), (1, 0, 1, 0))

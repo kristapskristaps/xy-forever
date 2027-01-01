@@ -11,7 +11,11 @@ std::string command(const std::string& line, bool& quit, int client) {
                      shared->ble_exits.load(), shared->ble_marker.load());
             return text;
         }
-        int task = !strcmp(name, "probe") ? 1 : !strcmp(name, "update") ? 2 : !strcmp(name, "official") ? 3 : 0;
+        int task = !strcmp(name, "probe")    ? 1 :
+                   !strcmp(name, "update")   ? 2 :
+                   !strcmp(name, "official") ? 3 :
+                   !strcmp(name, "uart")     ? 5 :
+                                               0;
         if (!task || !shared->b_listening || shared->rw_open || shared->partition) return R"({"ok":false})";
         shared->ble_result = -1;
         shared->ble_task = task;

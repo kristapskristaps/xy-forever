@@ -1,3 +1,6 @@
+#if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
+#include "ui/ble_uart.hpp"
+#endif
 // B's menu in the simulator: key_ui's own keys and menu loop (target/ui/key_ui_keys.ipp, key_ui_where.ipp,
 // key_ui_menu.ipp, compiled here as they are), on the hardware the simulator has. In place of key_ui.cpp's:
 //  - the key link: the PSoC frames and keys its control queued ("knob", "realkey"), taken where the stock poll runs;
