@@ -184,6 +184,9 @@ void a_catalog(Stock121PeerSession& session, cold_storage::Stock121ReadOnlySessi
         catalog_bytes = a_rescan(storage, mounted, lib);
         session.touch(now());
     }
+#if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
+    catalog_bytes = xyf::ble_cache::append(XYF_PTR(Byte*, xyf_boot::catalog_buffer), catalog_bytes);
+#endif
     if (session.freeze_blob(XYF_PTR(const Byte*, xyf_boot::catalog_buffer), catalog_bytes) == SessionResult::ok)
         r.menu.catalog_ok = 1;
     if (!mounted) a_failure_served = 1;

@@ -226,6 +226,7 @@ Model* peer = &diagnostic;
 Wire incoming;
 U32 offset = 0;
 }
+bool ble_observe() { return shared->ble_observe != 0; }
 bool ble_adapter() { return shared->ble_adapter != 0; }
 bool ble_flush() {
     if (role || shared->rw_open || shared->partition || !ble_adapter()) crash("unsafe Bluetooth barrier");

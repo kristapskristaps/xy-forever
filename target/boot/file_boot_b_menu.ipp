@@ -95,8 +95,14 @@ U32 b_check(Stock121PeerSession& session, U32 item) {
 bool b_take_catalog(Stock121PeerSession& session) {
     Result& r = result;
     r.menu.catalog_bytes = session.image_size();
+#if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
+    const U32 size = xyf::ble_cache::take(XYF_PTR(const Byte*, xyf_boot::catalog_buffer), session.image_size());
+    r.menu.catalog_bytes = size;
+    b_catalog_ok = xyf::catalog::decode(XYF_PTR(const Byte*, xyf_boot::catalog_buffer), size, b_catalog());
+#else
     b_catalog_ok =
         xyf::catalog::decode(XYF_PTR(const Byte*, xyf_boot::catalog_buffer), session.image_size(), b_catalog());
+#endif
     r.menu.catalog_ok = b_catalog_ok;
     r.menu.catalog_entries = b_catalog_ok ? b_catalog().count : 0;
     r.menu.catalog_ms = now();

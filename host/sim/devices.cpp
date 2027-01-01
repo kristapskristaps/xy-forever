@@ -65,6 +65,20 @@ void load_stock(bool fresh, bool fresh_sdram) {
 // peer_services capture_state, cold_heap inspect, retained_lookup), as the device's cold-entry reports showed it.
 void cold_state(int which, bool power_on, bool play) {
     otp_start();                                      // stock may have initialized B's OTP before XY Forever
+    if (!which && ble_observe()) {
+        // Last two stock EXT_CSD reads. The negative case tests refusal before dereferencing the pointer.
+        constexpr uint32_t first = 0x11802f80u, second = 0x11803180u;
+        w32(0x11802f4cu, first);
+        w32(0x11802f50u, shared->ble_fault == 4 ? 0xffffffffu : second);
+        for (uint32_t at : {first, second}) {
+            w8(at + 192, 8);
+            w8(at + 33, at == second);
+            w8(at + 249, 0);
+            w8(at + 250, 8);
+            w8(at + 251, 0);
+            w8(at + 252, 0);
+        }
+    }
     if (which == 1) w32(0x11b0128cu, 0); // stock reloads idle metadata, even after a cut
     w8(0x8807cac4u, uint8_t(which));                    // role
     w32(0x88a1cdb4u, 0x10);                             // the PSoC's power state: on

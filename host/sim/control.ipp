@@ -20,6 +20,7 @@ std::string command(const std::string& line, bool& quit, int client) {
                                                0;
         if (!task || !shared->b_listening || shared->rw_open || shared->partition) return R"({"ok":false})";
         shared->ble_result = -1;
+        shared->ble_observe = task == 5;
         shared->ble_adapter = task >= 6;
         shared->ble_task = task >= 6 ? task - 4 : task;
         power_cycle(true, "Bluetooth simulation");
