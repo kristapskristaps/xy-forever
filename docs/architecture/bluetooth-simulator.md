@@ -34,7 +34,8 @@ Results in order from 0 are idle, mode check passed, verified, storage error, in
 tries used up, power insufficient, peer not recognized, transfer failed, application unconfirmed,
 update not possible, power cycle needed, and no application on the chip. A new command reports -1 until processed.
 Faults 7, 8 and 9 lose the prepare, chunk 494 and finish replies. Fault 6 restarts the chip at chunk 494, fault 19
-sends one more greeting just as the session opens, and with fault 20 one flash bit never programs.
+sends one more greeting just as the session opens, and with fault 20 one flash bit never programs. With faults 21 and 22
+the session command is lost or arrives twice, and with fault 23 prepare arrives for the spare loader's slot.
 The virtual power check requires a battery reading at least 30%, nonnegative charge current, power input
 limit at least 500 mA and no power export. These thresholds are simulation choices.
 
@@ -64,7 +65,11 @@ install) keep its RAM: an open session stays open and sends no greetings. A repl
 
 - Outside a session it greets every 100 ms. What nobody reads waits in its 1024-byte buffer, which starts over when
   full, so the first frame is damaged. Each start reads the port 1.6 s after the chip started.
+- The query 0x10 gets 54 01 in an open session, 54 00 in one that is closing, and no answer outside. A session command
+  inside a session restarts the loader after 111 ms. Until then it still takes commands, and one more session command
+  makes it start in a session.
 - The application's answer ends with an address, a serial, a name and a product code, unescaped.
+- Prepare for the spare loader's slot leaves the application and its record. The chunks are taken, the finish refused.
 - A cut inside an erase or a word leaves any bits.
 - The finish compares a checksum of the bytes received. It doesn't read the flash.
 - Exit outside a session jumps into the flash without a check. Inside one without a record it turns the chip off until

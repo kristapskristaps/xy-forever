@@ -43,10 +43,15 @@ another version can be a torn one. A damaged record alone could have been either
    before the first command that changes the flash, sets the simulated RAM word at 0x11b0128c to 0xab0d, opens the
    session, and sends prepare, header, 988 chunks and finish. Each reply is checked. From prepare on a greeting aborts,
    because it means that the chip restarted. Nothing is sent again inside a session.
-2. **Start** is the only way to **complete**. The loader must answer 1.0.2+0 just before each exit, then the application
+2. **An open session** is the only one that answers the query 0x10 with 54 01. That comes before prepare and before the
+   exit that ends the session. A Blackfin restart can leave a session open: then nothing greets. If 0x10 says so, one
+   more session command restarts the loader, once per start.
+3. After prepare the loader must say 0.0.0+0. If it still has a version, prepare reached the spare loader's slot, and
+   nothing follows. Without a version before, the two can't be told apart: the finish then refuses.
+4. **Start** is the only way to **complete**. The loader must answer 1.0.2+0 just before each exit, then the application
    must greet and say 1.0.2+0. If it doesn't, the job says so, and the next start writes.
-3. Waiting is limited by time. Old greetings, log lines and damaged frames are skipped.
-4. After three tries only the owner goes on: button 4 on Home where the line offers a repair, or `ble update`. Each time
+5. Waiting is limited by time. Old greetings, log lines and damaged frames are skipped.
+6. After three tries only the owner goes on: button 4 on Home where the line offers a repair, or `ble update`. Each time
    gives three new tries.
 
 ## While an update is unfinished
@@ -54,7 +59,7 @@ another version can be a torn one. A damaged record alone could have been either
 Any result but idle, mode check passed and verified keeps the menu open. No key or USB request starts an OS, restarts
 into it or uninstalls. The last gates are the boot loop (`file_boot_b_menu.ipp`) and the boot partition's only writer
 (`write_staged`). Installing an XY Forever build over USB and restarting into the menu work. The job stays, and the
-new build resumes it (after a power cycle if a session is open).
+new build resumes it.
 
 ## Limits for review
 

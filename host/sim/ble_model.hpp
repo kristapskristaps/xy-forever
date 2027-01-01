@@ -22,6 +22,9 @@ struct Media {
 // loader at power-on.
 struct Chip {
     bool application, session, off, prepared, header; // none of the first three: the loader, outside a session
+    bool spare; // the last prepare was for the other loader's slot
+    bool again; // a session command came while it was leaving: it starts in a session
+    Byte leaving; // ms until it restarts, after a session command inside a session. It still takes commands
     Byte sequence;
     Byte runs; // the application: 0 hangs (the loader's watchdog ends it), else the last number of the version it says
     U32 millis; // since it last started, or changed to the application
@@ -52,7 +55,10 @@ enum class Fault {
     marker_failed,
     low_at_prepare,
     session_greeting, // one more loader greeting, sent just before the session opened
-    weak_bit // one flash bit never programs, and the finish doesn't notice
+    weak_bit, // one flash bit never programs, and the finish doesn't notice
+    lost_session, // the session command never arrives
+    double_session, // or arrives twice
+    wrong_target // prepare arrives with type 0xb1, and a checksum that fits
 };
 
 class Model : public Platform {
@@ -68,6 +74,7 @@ public:
     U32 changes = 0; // commands other than a query
     U32 save_ms = 3500; // how long a journal write takes
     bool reads_on = true; // the port is read meanwhile, as Platform::replace asks
+    U32 spare = 0; // transfer commands sent after a prepare for the other loader's slot
     // What the owner and the factory stored: the application puts both in its answer as they are.
     std::string name = "OP-XY", serial = "XXXXXXXX";
     Byte mixed_runs = 0; // Chip::runs of an application that is neither version whole

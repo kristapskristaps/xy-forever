@@ -28,10 +28,11 @@ struct Rig : Model {
         assert(result != Result::verified || (updated() && whole(media.flash.data() + 16)));
         return result;
     }
-    // Only the Blackfin restarted: an open session ends nowhere but at a power cycle, and waiting for that costs nothing.
+    // Only the Blackfin restarted: an open session is left first. A chip that says nothing needs a power cycle, and
+    // waiting for that costs nothing.
     void kept_running(Chip kept) {
         const Bytes journal = media.journal, flash = media.flash;
-        const bool silent = kept.session || kept.off || (kept.application && !kept.runs);
+        const bool silent = kept.off || (kept.application && !kept.runs);
         Rig after(media, image, pin, &kept);
         const Result result = after.boot();
         if (!silent) {
@@ -129,10 +130,12 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     crossed.fault = Fault::session_greeting;
     assert(crossed.boot(Task::update) == Result::verified && crossed.prepares == 1);
     crossed.confirmed();
-    for (Fault f : {Fault::silence, Fault::bad_crc, Fault::stale_route, Fault::foreign, Fault::wrong_loader,
-                    Fault::restart, Fault::lost_prepare, Fault::lost_chunk, Fault::lost_finish, Fault::refuse,
-                    Fault::forever_busy, Fault::stuck, Fault::wrong_runtime, Fault::no_runtime, Fault::bad_readback,
-                    Fault::marker_failed, Fault::low_at_prepare, Fault::weak_bit}) {
+    for (Fault f :
+         {Fault::silence,       Fault::bad_crc,        Fault::stale_route,   Fault::foreign,      Fault::wrong_loader,
+          Fault::restart,       Fault::lost_prepare,   Fault::lost_chunk,    Fault::lost_finish,  Fault::refuse,
+          Fault::forever_busy,  Fault::stuck,          Fault::wrong_runtime, Fault::no_runtime,   Fault::bad_readback,
+          Fault::marker_failed, Fault::low_at_prepare, Fault::weak_bit,      Fault::lost_session, Fault::double_session,
+          Fault::wrong_target}) {
         Media media;
         Rig bad(media, image, pin);
         bad.fault = f;
@@ -456,7 +459,39 @@ void old_application(const Bytes& image, const hash::Digest& pin) {
     cold.confirmed();
 }
 
-// 7: the application's answer ends with the serial and the owner's name, as they are.
+// 7: a session that isn't open, or is closing, gets no prepare and no exit. One left open is ended, once per start.
+void sessions(const Bytes& image, const hash::Digest& pin) {
+    for (Fault f : {Fault::lost_session, Fault::double_session})
+        for (Task task : {Task::update, Task::probe}) {
+            Media media;
+            Rig bad(media, image, pin);
+            bad.fault = f;
+            assert(bad.boot(task) == Result::peer && !bad.prepares && !bad.exits && media.flash == Media().flash);
+            bad.fault = Fault::none;
+            if (task == Task::update) bad.kept_running(bad.chip);
+        }
+    const Media cut = tries(image, pin, 1, Fault::lost_chunk), whole = tries(image, pin, 1, Fault::lost_finish);
+    for (const Media* from : {&cut, &whole})
+        for (bool queued : {false, true}) {
+            Media media = *from;
+            Chip open = {};
+            Model(media, &open).pass(queued ? 3000 : 0);
+            open.session = true;
+            Rig left(media, image, pin, &open);
+            assert(left.boot() == Result::verified && left.prepares == (from == &cut));
+            left.confirmed();
+        }
+    // A session command that lands while the loader restarts opens another session: that start stops, the next one ends it.
+    Media media = cut;
+    Chip open = {};
+    open.session = open.again = true;
+    open.leaving = 111;
+    Rig left(media, image, pin, &open);
+    assert(open.session && !open.leaving && left.boot() == Result::verified);
+    left.confirmed();
+}
+
+// 8: the application's answer ends with the serial and the owner's name, as they are.
 void names(const Bytes& image, const hash::Digest& pin) {
     const std::string erased(18, '\xff'), said = ";mode:bootloader;product:other;bl_version:1;sw_version:";
     for (const std::string& name : {std::string("Zo\xc3\xab"), std::string("a;b"), std::string(";"), std::string(),
@@ -485,6 +520,28 @@ void names(const Bytes& image, const hash::Digest& pin) {
         }
 }
 
+// 9: a prepare that arrives for the other loader's slot. The application's record is still there: nothing follows.
+void wrong_slot(const Bytes& image, const hash::Digest& pin) {
+    for (bool ones : {false, true}) {
+        Media media;
+        if (ones) std::fill(media.flash.begin() + 4, media.flash.begin() + 16, 255);
+        const Bytes before = media.flash;
+        Rig bad(media, image, pin);
+        bad.fault = Fault::wrong_target;
+        assert(bad.boot(Task::update) == Result::transfer && !bad.spare && !bad.exits && media.flash == before);
+        bad.fault = Fault::none;
+        bad.kept_running(bad.chip);
+    }
+    // Without a record before, both prepares look the same. The finish refuses, and the next start writes.
+    Media media = tries(image, pin, 1, Fault::lost_chunk);
+    Rig unseen(media, image, pin);
+    unseen.fault = Fault::wrong_target;
+    assert(unseen.boot() == Result::transfer && unseen.spare && !unseen.exits && !unseen.valid());
+    Rig next(media, image, pin);
+    assert(next.boot() == Result::verified);
+    next.confirmed();
+}
+
 void wire() {
     const Byte greeting[] = {2, 49, 5, 5, 1, 187, 103, 0}; // independent frame vector
     Wire w;
@@ -510,7 +567,7 @@ void wire() {
 }
 }
 using Case = void (*)(const Bytes&, const hash::Digest&);
-const Case cases[] = {dead_ends, queued, false_done, torn, unstartable, old_application, names};
+const Case cases[] = {dead_ends, queued, false_done, torn, unstartable, old_application, sessions, names, wrong_slot};
 // Nothing: the protocol and a sample of the cuts. --case N: one of the cases, from 1. --all PART PARTS [IMAGE]: that part of every cut.
 int main(int argc, char** argv) {
     const std::string mode = argc > 2 ? argv[1] : "";

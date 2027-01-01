@@ -39,7 +39,9 @@ def test_bluetooth_protocol_and_sampled_cuts():
         'a torn version is written again',
         'an application that does not start is written again',
         'the old application running without its record is updated',
+        'nothing is sent into a session that is not open, and one left open is ended',
         'the name and serial in the answer change nothing',
+        'a prepare that reached the other loader is not followed',
     ],
 )
 def test_bluetooth_recovery(case, request):
@@ -206,22 +208,31 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertEqual((verified['result'], verified['prepares'], verified['marker']), (2, 1, 0))
         self.assertEqual(self.sim.status()['b'], 'os')
 
-    def test_only_a_power_cycle_ends_the_session_and_waiting_for_it_costs_no_try(self):
+    def test_a_session_left_open_by_a_restart_is_ended_without_a_power_cycle(self):
         self.sim.set('ble_fault', 8)
         self.assertEqual(self.command('ble update')['result'], 8)
         self.sim.set('ble_fault', 0)
+        boots = self.sim.status()['b_boots']
+        for cpu in 'ab':
+            self.assertTrue(self.sim.control(f'reset {cpu}')['ok'])
+        self.sim.advance(8000)
+        self.assertEqual(self.sim.status()['b_boots'], boots + 1)
+        result = self.sim.control('ble status')
+        self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
+        self.assertEqual(self.sim.status()['b'], 'os')
+
+    def test_waiting_for_a_power_cycle_costs_no_try(self):
+        self.sim.set('ble_fault', 8)
+        self.assertEqual(self.command('ble update')['result'], 8)
+        self.sim.set('ble_fault', 1)  # the chip says nothing
         saved, chip = self.journal.read_bytes(), self.chip.read_bytes()
         for _ in range(4):  # more than the tries there are
-            boots = self.sim.status()['b_boots']
-            for cpu in 'ab':
-                self.assertTrue(self.sim.control(f'reset {cpu}')['ok'])
-            self.sim.advance(4500)
-            self.assertEqual(self.sim.status()['b_boots'], boots + 1)
-            result = self.sim.control('ble status')
+            result = self.command('power plain')
             self.assertEqual((result['result'], result['prepares'], result['exits']), (11, 0, 0))
             self.assertEqual((self.journal.read_bytes(), self.chip.read_bytes()), (saved, chip))
             self.assertTrue(self.sim.status()['listening'])
         self.assertIn('Bluetooth: turn the OP-XY off and on', (self.dir / 'log.txt').read_text())
+        self.sim.set('ble_fault', 0)
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares']), (2, 1))
         self.assertEqual(self.sim.status()['b'], 'os')
@@ -252,7 +263,6 @@ class BlockedInstallTest(Board, unittest.TestCase):
         self.sim.set('ble_fault', 8)
         self.assertEqual(self.command('ble update')['result'], 8)
         self.sim.set('ble_fault', 0)
-        job = self.journal.read_bytes()
         dev = self.connect(startup_ready=True)
         stock = sim.STOCK_OS.read_bytes()
         self.assertEqual(dev.stage(stock), 0)
@@ -266,15 +276,13 @@ class BlockedInstallTest(Board, unittest.TestCase):
         self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 2))[0], 0)
         dev.t.close()
         self.restarted(boots)
-        # The restart left the chip in its session: still blocked, nothing spent, the host served.
+        # The restart left the chip in its session: the new build ends it and finishes the update.
         dev = self.connect(startup_ready=True)
         self.assertIn('menu: line: XY Forever installed.', (self.dir / 'log.txt').read_text())
         result = self.sim.control('ble status')
-        self.assertEqual((result['result'], result['prepares'], result['exits']), (11, 0, 0))
-        self.assertEqual(self.journal.read_bytes(), job)
-        self.assertEqual(dev.call(P.CONTINUE)[0], P.ids.S_REFUSED)
-        result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
+        self.assertEqual(len(self.journal.read_bytes()), 64)
+        self.assertEqual(self.command('power plain')['result'], 0)
         self.assertEqual(self.sim.status()['b'], 'os')
         self.assertEqual(self.sim.control('partition')['sha256'], digest.hex())
 

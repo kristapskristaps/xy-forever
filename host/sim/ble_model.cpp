@@ -88,6 +88,11 @@ void Model::pass(U32 ms) {
     for (; ms; --ms) {
         ++millis;
         ++chip.millis;
+        if (chip.leaving && !--chip.leaving) {
+            const bool again = chip.again;
+            chip = {};
+            chip.session = again;
+        }
         if (!chip.application && !chip.session && !chip.off && chip.millis % 100 == 0) greet();
         if (chip.application && chip.runs && chip.millis % 1000 == 500) greet();
         if (chip.application && !chip.runs && chip.millis == 10000) chip = {};
@@ -183,9 +188,14 @@ bool Model::request(const Frame& f) {
         return false;
     }
     if (p[0] == 0xee && f.size == 1) {
-        if (chip.session || (chip.application) != (f.route != 0x13)) {
+        if (chip.application != (f.route != 0x13)) {
             unsafe = true;
             return false;
+        }
+        if (chip.session) {
+            if (chip.leaving) chip.again = true;
+            else chip.leaving = 111;
+            return true;
         }
         if (chip.application) {
             ack(0x54);
@@ -213,6 +223,11 @@ bool Model::request(const Frame& f) {
         return true;
     }
     if (!chip.session) return true; // the loader says nothing to these outside a session
+    if (p[0] == 0x10 && f.size == 1) {
+        const Byte state[] = {0x54, Byte(!chip.leaving)};
+        emit(route, 14, state, 2);
+        return true;
+    }
     // The try is saved before anything that changes the flash.
     if (marker() != pending || media.journal.size() != sizeof(Record) + image_bytes || media.journal[5] != 1) {
         unsafe = true;
@@ -220,6 +235,20 @@ bool Model::request(const Frame& f) {
     }
     if (fault == Fault::refuse) {
         ack(0x46);
+        return true;
+    }
+    if (p[0] == 2 && f.size == 14 && p[9] == 0xb1) { // the application and its record stay
+        chip.spare = true;
+        chip.header = false;
+        chip.received = 0;
+        ack(0x54);
+        return true;
+    }
+    if (chip.spare) { // it takes the header and every chunk, into the other loader's slot, and refuses the finish
+        ++spare;
+        if (chip.header) chip.received += f.size - 1u;
+        chip.header = true;
+        ack(p[0] == 5 ? 0x84 : 0x54);
         return true;
     }
     if (p[0] == 2 && f.size == 14 && p[9] == 0xb0 && target(p + 1) && (big(p + 10) >> 10) == 0x210) {
@@ -239,7 +268,7 @@ bool Model::request(const Frame& f) {
         std::fill(media.flash.begin(), media.flash.begin() + record_size, 255);
         if (!persist_flash()) return false;
         chip.prepared = true;
-        chip.header = false;
+        chip.spare = chip.header = false;
         chip.received = chip.crc = 0;
         std::memset(chip.page, 255, sizeof(chip.page));
         point("invalid");
@@ -313,9 +342,12 @@ bool Model::send(const Wire& wire) {
         return false;
     }
     ++commands;
-    changes += f.type != 9;
+    changes += f.type != 9 && f.data[0] != 0x10;
     awaits = f.route == 0x13 ? 0 : Byte(0x30 + (f.route >> 4));
-    const bool taken = request(f);
+    if (f.type == 13 && f.data[0] == 2 && fault == Fault::wrong_target) f.data[9] = 0xb1;
+    const bool opens = f.type == 13 && f.data[0] == 0xee && !chip.application && !chip.session;
+    bool taken = (opens && fault == Fault::lost_session) || request(f);
+    if (opens && fault == Fault::double_session) taken = request(f);
     asked = false;
     return taken;
 }

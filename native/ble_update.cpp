@@ -102,8 +102,10 @@ Stored recall(Platform& io, const hash::Digest& pin, Byte* image, Job& job) {
     return size ? Stored::damaged : Stored::done;
 }
 
-// none: the loader says that it holds no application. unknown: a newer one, or a record that a power cut tore.
-enum class Version { unknown, original, target, none };
+// none: the loader says that it holds no application. ones: its record is there, with the versions erased, which is no
+// application either. unknown: a newer one, or a record that a power cut tore.
+enum class Version { unknown, original, target, none, ones };
+bool absent(Version v) { return v == Version::none || v == Version::ones; }
 struct Identity {
     bool loader;
     Version version;
@@ -117,7 +119,7 @@ Version version(const Byte* p, U32 n) {
     if (equals(p, n, "1.0.1+0")) return Version::original;
     if (equals(p, n, "1.0.2+0")) return Version::target;
     if (equals(p, n, "0.0.0+0")) return Version::none;
-    if (equals(p, n, "65535.65535.65535+65535") || equals(p, n, "1.0.65535+65535")) return Version::none;
+    if (equals(p, n, "65535.65535.65535+65535") || equals(p, n, "1.0.65535+65535")) return Version::ones;
     return Version::unknown;
 }
 // The value behind this key, which must come next: up to the next ';' or the end.
@@ -209,6 +211,18 @@ struct Session {
         f.data[0] = op;
         return send(f, false);
     }
+    // The same answer to the version comes in and out of a session. This one comes only from an open one: outside it the
+    // loader is silent, and while it leaves one it says 54 00.
+    bool inside() {
+        Frame f, r;
+        f.type = 13;
+        f.size = 1;
+        f.data[0] = 0x10;
+        return exchange(f, r, answer_ms) && r.size == 2 && r.data[0] == 0x54 && r.data[1] == 1;
+    }
+    // A session that a Blackfin restart left open: one more session command restarts the loader, whatever the flash
+    // holds. It never turns the chip off, as exit can.
+    bool leave() { return inside() && command(0xee) && greet(0xbb); }
     // From either mode to the loader outside a session: only there it greets. Only it knows what the flash holds.
     bool loader(Identity& peer) {
         const bool application = !peer.loader;
@@ -219,15 +233,14 @@ struct Session {
             f.data[0] = 0xee;
             if (!ack(f, answer_ms)) return false;
         }
-        return greet(0xbb) && (!application || (info(peer) && peer.loader));
+        return (greet(0xbb) || leave()) && (!application || (info(peer) && peer.loader));
     }
     bool holds(Version expected) {
         Identity peer = {};
         return info(peer) && peer.loader && peer.version == expected;
     }
-    // The chip answers the query only after the command: a greeting sent before the session opened is read here, not by
-    // prepare, which erases.
-    bool open(Version expected) { return command(0xee) && holds(expected); }
+    // A greeting sent before the session opened is read here, not by prepare, which erases.
+    bool open() { return command(0xee) && inside(); }
     bool program(U32 product, const Byte* image) {
         Frame f = {};
         f.type = 13;
@@ -239,6 +252,8 @@ struct Session {
         if (io.marker() != pending || !io.powered()) return false;
         transfer = true;
         if (!ack(f, 5000, true)) return false;
+        // A type that arrived as 0xb1 erases the spare loader's record instead, and the application's stays.
+        if (!holds(Version::none)) return false;
         const U32 check = crc16(image, image_bytes);
         f.data[0] = 3;
         f.size = 65;
@@ -265,7 +280,7 @@ struct Session {
     // Within a session exit resets to the loader. Outside it, exit jumps into the app
     // unconditionally. Each follows the loader's own answer that it holds that version.
     Start launch(Version expected, bool in_session) {
-        if (in_session && (!holds(expected) || !command(0x18))) return Start::waiting;
+        if (in_session && (!inside() || !holds(expected) || !command(0x18))) return Start::waiting;
         transfer = false;
         if (in_session && !greet(0xbb)) return Start::waiting;
         if (!holds(expected) || !command(0x18)) return Start::waiting;
@@ -306,7 +321,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     Identity peer = {};
     const bool known = link.info(peer);
     if (asks) {
-        if (known && peer.loader && peer.version == Version::none) return Result::broken;
+        if (known && peer.loader && absent(peer.version)) return Result::broken;
         if (stored == Stored::unreadable) return Result::media;
         return stored == Stored::damaged || stored == Stored::alone ? Result::corrupt : Result::idle;
     }
@@ -314,12 +329,11 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     // Only an unfinished update explains a version nobody knows. Without one it may be a newer application.
     const bool explained = unfinished || stored == Stored::damaged;
     if (!explained && peer.version == Version::unknown) return Result::conflict;
-    // A chip left in an update session by a Blackfin restart sends no greetings.
     if (!link.loader(peer)) return Result::power_cycle;
     if (!explained && peer.version == Version::unknown) return Result::conflict;
     if (task == Task::probe) {
-        if (peer.version == Version::none) return Result::peer;
-        if (!link.open(peer.version)) return Result::peer;
+        if (absent(peer.version)) return Result::peer;
+        if (!link.open()) return Result::peer;
         return link.launch(peer.version, true) == Start::running ? Result::probed : Result::unconfirmed;
     }
     if (task == Task::update) job.spent = 0;
@@ -337,7 +351,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     io.mark(pending);
     if (io.marker() != pending) return Result::conflict;
     if (!unfinished) io.show("Updating Bluetooth...");
-    if (!link.open(peer.version)) return Result::peer;
+    if (!link.open()) return Result::peer;
     if (!link.program(product, image)) return Result::transfer;
     return finish(io, link, job, pin, image, true);
 }
