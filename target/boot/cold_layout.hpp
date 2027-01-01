@@ -31,6 +31,12 @@
 // The tutorial's practice tables (ui/tutorial.hpp Practice), above it; nothing on A.
 #define XYF_TUTORIAL_BEGIN 0x8ac90000u
 #define XYF_TUTORIAL_END 0x8ac92000u
+// B's Sound packs page (menu/usb_menu_pack_list.hpp PackTables), above it; nothing on A.
+#define XYF_PACKS_BEGIN 0x8aca0000u
+#define XYF_PACKS_END 0x8acc0000u
+// B's MTP objects (native/mtp_responder.hpp Table): every entry of an open folder; nothing on A.
+#define XYF_MTP_TABLE_BEGIN 0x8acc0000u
+#define XYF_MTP_TABLE_END 0x8ad80000u
 #define XYF_STACK_END 0x8ab8c000u
 // The stack watermark (file_boot, key_ui) paints from the module end, but no lower
 // than 32 KiB below the stack top (the stack and 16 KiB under it, about what earlier builds painted), so a large code window costs no time.

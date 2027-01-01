@@ -96,8 +96,6 @@ void pack_peek_take(PackImportJob& j) {
         for (; j.layout.folder[n] && n + 1 < sizeof(pack_peek.name); ++n) pack_peek.name[n] = j.layout.folder[n];
         pack_peek.name[n] = 0;
     }
-    pk::manifest_text(text, j.manifest.bytes, "version", pack_peek.version, sizeof(pack_peek.version));
-    pk::manifest_text(text, j.manifest.bytes, "author", pack_peek.author, sizeof(pack_peek.author));
     pack_peek.bytes = j.layout.bytes;
 }
 void pack_import_begun() {
@@ -414,6 +412,10 @@ U32 pack_import_window(PackImportJob& j) {
         if (mkdir.outcome) return file_client::status(mkdir.outcome);
         if (mkdir.value < 0) return P::s_storage;
     }
+    for (U32 i = 0; i != j.archive.count; ++i)
+        if (!j.entries[i].directory && !sp::same(j.entries[i].name, sp::marker))
+            j.whole += extract_share(j.entries[i]) + store_share;
+    for (U32 r = 0; r != j.refs; ++r) j.unpacked += extract_share(j.entries[j.ref_members[r]]); // a resumed one's
     j.created = true;
     pack_import_phase = pack_staging;
     pack_import_total = j.layout.files;

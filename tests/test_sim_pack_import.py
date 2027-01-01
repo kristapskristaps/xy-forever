@@ -283,6 +283,21 @@ class PackImport(PackSetup):
         self.assertEqual(self.boot()[0], (1, 2, 'Importing a sound pack'))
         self.assertEqual((self.live / 'samples/hand.wav').read_bytes(), rows[2][1])
 
+    def test_a_member_costs_one_search_of_the_stored_files(self):
+        """Kept: the import's speed with many files. yaffs looks a name up by walking its folder; blobs/ holds every
+        stored file, so a member may cost one walk of it (the look for its name before it is linked) and no more."""
+        count = 60
+        samples = [(PREFIX + 'dlc/fixture/samples/%03d.wav' % i, b'%d' % i) for i in range(count)]
+        (self.inbox / 'test.tfw').write_bytes(container(package(ROWS[:2] + samples)))
+        self.assertEqual(self.change('enable', 'test.tfw'), ids.S_OK)
+        before = self.sim.status()['blob_steps']
+        self.assertEqual(self.boot()[0], (1, 2, 'Importing a sound pack'))
+        self.assertEqual((self.live / 'samples/059.wav').read_bytes(), b'59')
+        steps = self.sim.status()['blob_steps'] - before
+        walks = count * (count + 1) // 2  # one a member, along those before it
+        self.assertGreaterEqual(steps, walks)
+        self.assertLess(steps, walks * 3 // 2, steps)
+
     def test_blob_already_there_and_a_stale_link_name(self):
         """Kept: the shorter blob step falls back where it must: a member whose blob is there (the same bytes twice
         in one pack) is read back and linked; a link's scratch name left by a cut import is removed, then linked.
@@ -300,6 +315,33 @@ class PackImport(PackSetup):
             self.assertEqual((sample.read_bytes(), sample.stat().st_ino), (SAMPLE, blob.stat().st_ino))
             self.assertEqual(sample.stat().st_mode & 0o777, 0o444)
         self.assertEqual(list(tmp.glob('put-*')), [])
+
+    def test_deleting_a_pack_leaves_the_file_another_pack_shares(self):
+        """The stored name of a file two packs share links to the first one's: that pack deleted and its space freed,
+        the second's file and the stored name stay, whole."""
+        own = SAMPLE + b'the first one only'
+        files = {'manifest.json': b'{"folder":"second"}', 'samples/hand.wav': SAMPLE, 'samples/own.wav': SAMPLE * 2}
+        pack = ROWS[:1] + [(PREFIX + 'dlc/second/' + name, data) for name, data in files.items()]
+        (self.inbox / 'second.tfw').write_bytes(signed(container(package(pack))))
+        (self.inbox / 'test.tfw').write_bytes(
+            signed(container(package([*ROWS, (PREFIX + 'dlc/fixture/samples/own.wav', own)])))
+        )
+        for name in 'test.tfw', 'second.tfw':  # one after the other: the stored name is the first one's
+            self.assertEqual(self.change('enable', name), ids.S_OK)
+            self.boot(shown=False)
+        blobs = self.root / 'xy-forever/blobs'
+        stored = lambda data: blobs / hashlib.sha256(data).hexdigest()
+        self.assertEqual(stored(SAMPLE).stat().st_ino, (self.live / 'samples/hand.wav').stat().st_ino)
+        self.assertEqual(stored(own).read_bytes(), own)
+
+        self.assertEqual(self.change('delete', 'fixture'), ids.S_OK)
+        self.boot(shown=False)
+        self.sim.until(lambda: not stored(own).exists(), 'the cleanup')
+        self.menu_again()
+        self.assertFalse(self.live.exists())
+        for name, data in files.items():
+            self.assertEqual((self.root / 'content/dlc/second' / name).read_bytes(), data, name)
+            self.assertEqual(stored(data).read_bytes(), data, name)
 
     def test_an_unreadable_pack_folder_is_never_installed(self):
         """A listing that fails while the import checks whether the pack is installed already stops the plan with
