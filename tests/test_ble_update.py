@@ -19,6 +19,19 @@ from xyf_dev import sim
 from xyf_dev.host import xyf_host
 
 
+def test_only_the_diagnostic_build_links_the_raw_port_and_none_link_the_writer():
+    from xyf_dev.build import xyf_build as builder
+
+    assert builder.BLE_PROBE_MODE in builder.MODES
+    for mode in builder.MODES:
+        objects = set(builder.module_objects(mode))
+        assert not objects.intersection({'ble_update', 'ble_journal'})
+        assert objects.intersection({'ble_wire', 'ble_uart'}) == (
+            {'ble_wire', 'ble_uart'} if mode == builder.BLE_PROBE_MODE else set()
+        )
+    assert {'88a23a28', '88a2366a', '88a2411a', '88a3561e'} <= builder.FORBIDDEN_TARGETS
+
+
 def native(*args):
     report = subprocess.run([xyf_hosttest.program('ble_cuts'), *args], capture_output=True, text=True, timeout=45)
     assert report.returncode == 0, report.stdout + report.stderr
@@ -135,6 +148,16 @@ class BluetoothTest(Board, unittest.TestCase):
             self.assertFalse(self.journal.exists())
         self.assertEqual(self.command('power plain')['result'], 3)
         self.assertTrue(self.sim.status()['listening'])
+
+    def test_adapter_cut_between_rename_and_authorization_blocks_automatic_writes(self):
+        for stage in (-3, -18):
+            self.sim.set('ble_cut', stage)
+            self.assertTrue(self.sim.control('ble adapter')['ok'])
+            self.sim.advance(12000)
+            result = self.sim.control('ble status')
+            self.assertEqual((result['result'], result['prepares'], result['chunks']), (3, 0, 0))
+            self.assertTrue(self.sim.status()['listening'])
+            self.assertEqual(self.sim.status()['boot_writes'], 0)
 
     def test_adapter_power_cut_during_a_chunk_then_resume(self):
         self.sim.set('ble_cut', 494)

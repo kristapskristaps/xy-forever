@@ -269,6 +269,11 @@ void dead_ends(const Bytes& image, const hash::Digest& pin) {
     for (U32 size : {1u, 63u, 64u, 100u, image_bytes, image_bytes + 63}) {
         Media damaged = cut;
         damaged.journal.resize(size);
+        // Scratch can still hold a valid old image even though this load supplied none.
+        Rig stale(damaged, image, pin);
+        Bytes scratch = image;
+        assert(run(stale, Task::startup, scratch.data(), image_bytes, pin, 0) != Result::verified);
+        assert(!stale.prepares && !stale.writes);
         Rig(damaged, image, pin).blocked(size < sizeof(Record) ? Result::broken : Result::corrupt);
         repaired(damaged, image, pin);
     }

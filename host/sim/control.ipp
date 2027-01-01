@@ -16,11 +16,12 @@ std::string command(const std::string& line, bool& quit, int client) {
                    !strcmp(name, "official") ? 3 :
                    !strcmp(name, "uart")     ? 5 :
                    !strcmp(name, "adapter")  ? 6 :
+                   !strcmp(name, "staged")   ? 7 :
                                                0;
         if (!task || !shared->b_listening || shared->rw_open || shared->partition) return R"({"ok":false})";
         shared->ble_result = -1;
-        shared->ble_adapter = task == 6;
-        shared->ble_task = task == 6 ? 2 : task;
+        shared->ble_adapter = task >= 6;
+        shared->ble_task = task >= 6 ? task - 4 : task;
         power_cycle(true, "Bluetooth simulation");
         return R"({"ok":true})";
     }

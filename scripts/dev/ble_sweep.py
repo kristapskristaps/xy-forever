@@ -1,6 +1,6 @@
 """Offline Bluetooth recovery sweep. Uses only a disposable board, never a serial port.
 
-uv run python scripts/dev/ble_sweep.py [--official]
+uv run python scripts/dev/ble_sweep.py [--official] [--adapter]
 """
 
 import argparse
@@ -19,10 +19,14 @@ OFFICIAL = paths.DECRYPTED / 'opxy_firmware_1_2_5/firmware/ble/bin/ble.bin'
 SHA256 = '5a713c93a5e5ccd1af4ceb5e21d8cfd2a1f37cf6d9b197da96f70f62234052fe'
 
 
-def sweep(folder, official, cuts):
+def sweep(folder, official, cuts, adapter=False):
     root = folder / 'yaffs2'
     partition = folder / 'bootpart'
-    job = folder / 'bootpart.ble-job'
+    ticket = folder / 'bootpart.ble-job'
+    job = root / 'xy-forever/bluetooth.job' if adapter else ticket
+    command = (
+        ('ble staged' if official else 'ble adapter') if adapter else ('ble official' if official else 'ble update')
+    )
     chip = folder / 'bootpart.ble-chip'
     sim.seed(root)
     if official:
@@ -38,11 +42,13 @@ def sweep(folder, official, cuts):
             # The board is idle at the menu. Reset only the two simulated persistent objects
             # between independent cases, never between the fault and the recovery.
             job.unlink(missing_ok=True)
+            if adapter:
+                ticket.unlink(missing_ok=True)
             chip.unlink(missing_ok=True)
             board.set('ble_cut', cut)
-            if not board.control('ble official' if official else 'ble update')['ok']:
+            if not board.control(command)['ok']:
                 raise RuntimeError(f'cut {cut}: board not ready')
-            board.advance(4000)
+            board.advance(12000 if adapter else 4000)
             result = board.control('ble status')
             state = board.status()
             if state['cuts'] != idx or not state['listening'] or result['marker'] or state['boot_writes']:
@@ -53,6 +59,7 @@ def sweep(folder, official, cuts):
             elif (
                 result['result'] not in (0, 2)
                 or job.stat().st_size != 64
+                or (adapter and ticket.read_bytes() != job.read_bytes())
                 or job.read_bytes()[5] != 3
                 or chip.read_bytes()[16 : 16 + len(data)] != data
             ):
@@ -68,10 +75,15 @@ def sweep(folder, official, cuts):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--official', action='store_true', help='use the private stock 1.2.5 application')
+    parser.add_argument('--adapter', action='store_true', help='use both processors for journal and UART')
     args = parser.parse_args()
     tool = str(xyf_hosttest.program('ble_cuts'))
     image = [str(OFFICIAL)] if args.official else []
     cuts = [*range(-1, -24, -1), *range(1, 989)]
+    if args.adapter:
+        # POSIX journal boundaries belong to the sidecar sweep. The two-volume publication gap
+        # intentionally blocks automatic retry and has its own test.
+        cuts = [cut for cut in cuts if cut not in (-1, -2, -3, -16, -17, -18)]
     parts = max(2, min(8, (os.cpu_count() or 2) - 2))
 
     def native(part):
@@ -81,11 +93,12 @@ def main():
 
     def board(part):
         with TemporaryDirectory(prefix='xyf-ble-') as tmp:
-            return sweep(Path(tmp), args.official, cuts[part::parts])
+            return sweep(Path(tmp), args.official, cuts[part::parts], args.adapter)
 
     with ThreadPoolExecutor(parts) as pool:
-        list(pool.map(native, range(parts)))
-        print('every cut of the model passed', flush=True)
+        if not args.adapter:
+            list(pool.map(native, range(parts)))
+            print('every cut of the model passed', flush=True)
         print(f'{sum(pool.map(board, range(parts)))} board cuts passed, and every board booted')
 
 

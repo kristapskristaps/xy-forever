@@ -54,6 +54,7 @@ enum Phase : Byte { writing = 1, failed = 2, complete = 3 };
 struct Job {
     Phase phase;
     U32 spent, product;
+    bool has_image;
 };
 // Bytes 0..31 are canonical. Bind the checksum to the externally pinned SHA-256 too.
 // Reconstructing the record excludes other versions, future fields and inconsistent flags.
@@ -101,6 +102,7 @@ Stored recall(Platform& io, const hash::Digest& pin, Byte* image, Job& job) {
     job.spent = r.bytes[6];
     if (!record(job, pin, canonical) || !same(canonical.bytes, r.bytes, sizeof(r.bytes)))
         return size ? Stored::damaged : Stored::alone;
+    job.has_image = size == image_bytes;
     if (job.phase != complete) return Stored::unfinished;
     return size ? Stored::damaged : Stored::done;
 }
@@ -189,7 +191,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (!image || revision > 999 || io.marker() != 0) return Result::conflict;
     if (task == Task::update && (size != image_bytes || !approved(image, pin))) return Result::corrupt;
     const U32 product = 0x84000u | revision;
-    Job job = {writing, 0, product};
+    Job job = {writing, 0, product, false};
     const Stored stored = recall(io, pin, task == Task::startup ? image : nullptr, job);
     const bool unfinished = stored == Stored::unfinished;
     if (task == Task::probe && stored != Stored::none && stored != Stored::done) return Result::conflict;
@@ -222,7 +224,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
         // the whole application, and only its start is left. Once that has failed, it is written again.
         if (peer.version == Version::target && job.phase != failed) return finish(io, link, job, pin, image, false);
         if (job.spent == attempts) return Result::exhausted;
-        if (!approved(image, pin)) return Result::corrupt;
+        if (!job.has_image || !approved(image, pin)) return Result::corrupt;
     }
     // Reserve the whole try before the first command that changes the chip's flash: a reset from here on costs one.
     job.phase = writing;

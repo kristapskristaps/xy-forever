@@ -196,7 +196,7 @@ bool role1_menu_boot(U32& bytes) {
     r.menu.play = byte(frame + 2) == 0x42 && byte(frame + 3) == 0x0a && (byte(frame + 4 + 51 / 8) >> (51 % 8) & 1u);
 #if defined(XYF_BLE_PROBE) || defined(XYF_SIM)
     // Only the stock snapshot, before any software menu override or injected key. PLAY + SHIFT.
-    if (r.menu.play && (byte(frame + 4 + 55 / 8) & (1u << (55 % 8)))) xyf::ble_uart::arm();
+    if (!ho::arrived() && r.menu.play && (byte(frame + 4 + 55 / 8) & (1u << (55 % 8)))) xyf::ble_uart::arm();
 #endif
     const char* why = r.menu.play ? "PLAY held at power-on" : 0; // the boot decision's reason, logged
     if (usb_menu::menu_requested()) { // the host asked for the menu
