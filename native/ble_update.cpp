@@ -277,7 +277,6 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (resume) {
         io.mark(pending);
         if (io.marker() != pending) return Result::conflict;
-        if (job.spent == attempts) return Result::exhausted;
         io.show("Finishing Bluetooth update...");
     }
     if (!io.powered()) return Result::battery;
@@ -285,7 +284,11 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     Identity peer = {};
     // Queries change nothing, so nothing is spent yet. A chip left in an update session by a Blackfin restart sends no
     // greetings, and only a power cycle ends the session.
-    if (!link.info(peer)) return link.heard ? Result::peer : Result::power_cycle;
+    const bool known = link.info(peer);
+    const bool running = known && !peer.loader && peer.version == Version::target;
+    // The limit counts tries that erase. Past it only an answer that needs no erase goes on.
+    if (job.phase == writing && job.spent == attempts && !running) return Result::exhausted;
+    if (!known) return link.heard ? Result::peer : Result::power_cycle;
     if (peer.loader && !link.greet(0xbb, 2500)) return Result::power_cycle;
     if (task == Task::probe) {
         if (peer.version != Version::original && peer.version != Version::target) return Result::peer;
@@ -297,8 +300,7 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (!resume) {
         if (peer.version != Version::original || load == Load::present) return Result::conflict;
     }
-    const bool running = !peer.loader && peer.version == Version::target;
-    if (!running) {
+    if (job.phase == writing && !running) {
         // Reserve the whole attempt before the first command that changes the chip: a reset from here on costs a try.
         ++job.spent;
         if (!save(io, job, pin, image)) return Result::media;

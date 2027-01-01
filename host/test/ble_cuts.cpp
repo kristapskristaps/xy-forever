@@ -173,7 +173,51 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     }
     for (int i = 0; i < 5; ++i) {
         Rig stopped(media, image, pin);
-        assert(stopped.boot() == Result::exhausted && !stopped.commands && !stopped.writes && stopped.flag == pending);
+        assert(stopped.boot() == Result::exhausted && !stopped.changes && !stopped.writes && stopped.flag == pending);
+    }
+}
+
+// The journal and chip as the last try leaves them, ended by fault f.
+Media last_try(const Bytes& image, const hash::Digest& pin, Fault f) {
+    Media media;
+    for (U32 n = 1; n <= attempts; ++n) {
+        Rig turn(media, image, pin);
+        turn.fault = n == attempts ? f : Fault::lost_chunk;
+        assert(turn.boot(n == 1 ? Task::update : Task::startup) != Result::verified);
+        assert(media.journal[6] == n);
+    }
+    return media;
+}
+
+// The limit counts the tries that erase, never what only asks the chip or starts its application.
+void limit(const Bytes& image, const hash::Digest& pin) {
+    Media installed = last_try(image, pin, Fault::no_runtime);
+    assert(installed.journal[5] == 2);
+    const Bytes saved = installed.journal;
+    for (int i = 0; i < 5; ++i) {
+        Rig quiet(installed, image, pin);
+        quiet.fault = Fault::no_runtime;
+        assert(quiet.boot() == Result::unconfirmed && quiet.exits == 1 && !quiet.prepares && !quiet.writes);
+        assert(installed.journal == saved);
+    }
+    Rig greets(installed, image, pin);
+    assert(greets.boot() == Result::verified && greets.exits == 1 && !greets.prepares);
+    greets.confirmed();
+
+    // The chip answers, running 1.0.2: done, whatever the journal had seen of it.
+    Media finished = last_try(image, pin, Fault::lost_finish);
+    assert(finished.journal[5] == 1);
+    Chip runs = {};
+    runs.application = true;
+    Rig running(finished, image, pin, &runs);
+    assert(running.boot() == Result::verified && !running.changes);
+    running.confirmed();
+
+    for (Fault f : {Fault::silence, Fault::bad_crc, Fault::foreign, Fault::wrong_loader}) {
+        Media unknown = last_try(image, pin, Fault::lost_chunk);
+        Rig stopped(unknown, image, pin);
+        stopped.fault = f;
+        assert(stopped.boot() == Result::exhausted && !stopped.changes && !stopped.writes);
     }
 }
 
@@ -215,6 +259,7 @@ int main(int argc, char** argv) {
     assert(crc16(image.data(), image_bytes) == (real ? 0x3b4c : 0x9017));
     wire();
     faults(image, pin);
+    limit(image, pin);
     sweep(image, pin, all);
     std::puts("Bluetooth model passed");
 }

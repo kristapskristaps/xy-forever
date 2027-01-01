@@ -9,7 +9,8 @@
 // OP-XY Bluetooth application only. Nothing in a device build links this module.
 // The only implementation of Platform is the offline simulator.
 namespace xyf_core { namespace ble {
-constexpr U32 image_bytes = 244816, chunk_bytes = 248, attempts = 3;
+constexpr U32 image_bytes = 244816, chunk_bytes = 248;
+constexpr U32 attempts = 3; // that may erase the application; starting an installed one has no limit
 constexpr U32 pending = 0xab0d;
 enum class Task { startup, probe, update };
 enum class Result {

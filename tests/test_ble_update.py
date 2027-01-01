@@ -179,3 +179,17 @@ class BluetoothTest(T.Driver, unittest.TestCase):
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares']), (2, 1))
         self.assertEqual(self.sim.status()['b'], 'os')
+
+    def test_an_application_the_last_try_installed_is_started_whatever_the_limit_says(self):
+        for n, (fault, cmd) in enumerate([(8, 'ble update'), (8, 'power plain'), (15, 'power plain')], 1):
+            self.sim.set('ble_fault', fault)
+            self.assertEqual(self.command(cmd)['result'], 8 if fault == 8 else 9)
+            self.assertEqual(self.journal.read_bytes()[5:7], bytes((1 if fault == 8 else 2, n)))
+        saved = self.journal.read_bytes()
+        result = self.command('power plain')  # its greeting missed again: one start of it, no try
+        self.assertEqual((result['result'], result['prepares'], result['exits']), (9, 0, 1))
+        self.assertEqual(self.journal.read_bytes(), saved)
+        self.sim.set('ble_fault', 0)
+        result = self.command('power plain')
+        self.assertEqual((result['result'], result['prepares'], result['exits']), (2, 0, 1))
+        self.assertEqual(self.sim.status()['b'], 'os')
