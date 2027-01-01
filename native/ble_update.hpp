@@ -10,8 +10,9 @@
 // The only implementation of Platform is the offline simulator.
 namespace xyf_core { namespace ble {
 constexpr U32 image_bytes = 244816, chunk_bytes = 248;
-constexpr U32 attempts = 3; // that may erase the application; starting an installed one has no limit
+constexpr U32 attempts = 3; // writes without being asked; each time the owner asks gives as many again
 constexpr U32 pending = 0xab0d;
+// startup: finish an unfinished update, else only ask the chip. update: the owner asked for an update or a repair.
 enum class Task { startup, probe, update };
 enum class Result {
     idle,
@@ -25,12 +26,15 @@ enum class Result {
     transfer,
     unconfirmed,
     conflict,
-    power_cycle
+    power_cycle,
+    broken // no unfinished update, and the loader says that it holds no application
 };
 const char* message(Result r);
+// The owner's yes (Task::update) is what goes on from here.
+bool repairable(Result r);
 
-// One atomic file. A live record is followed by exactly image_bytes, a completed receipt has no tail.
-// load must check the file's exact size, including on readback. Only genuine absence is missing.
+// One atomic file. An unfinished record is followed by exactly image_bytes, a completed receipt has no tail.
+// It says what was being done, never what the chip holds.
 struct Record {
     Byte bytes[64];
 };
@@ -48,10 +52,13 @@ U32 crc16(const Byte* data, U32 size);
 bool approved(const Byte* image, const hash::Digest& pin);
 extern const hash::Digest official_102;
 
-// One exclusive transport per boot. No independent greeting handler. Receive must respect
-// the supplied deadline and never return bytes buffered before this exchange as a reply.
+// One exclusive transport per boot. No independent greeting handler.
 struct Platform {
+    // size: what follows the record in the file, whatever its length. It goes to image only when image isn't null and
+    // it is exactly image_bytes. Only genuine absence is missing; a file shorter than a record is failed.
     virtual Load load(Record& record, Byte* image, U32& size) = 0;
+    // Takes seconds. It goes on reading the port meanwhile and drops what comes: the loader greets every 100 ms, and
+    // what nobody reads queues inside the chip.
     virtual bool replace(const Record& record, const Byte* image, U32 size) = 0;
     virtual bool powered() = 0;
     virtual U32 marker() = 0;
@@ -59,13 +66,17 @@ struct Platform {
     virtual void show(const char* line) = 0;
     virtual void progress(U32 acknowledged_bytes) = 0;
     virtual bool send(const Wire& wire) = 0;
+    // The next bytes up to a zero, whole or not (more than wire holds: size 0). False only once timeout_ms is over.
+    // They may be old: clearing the host's buffers doesn't clear the chip's queue, so the caller tells a reply from
+    // the rest.
     virtual bool receive(Wire& wire, U32 timeout_ms) = 0;
     virtual U32 now_ms() = 0;
 };
 
 // The trusted caller selects the pin and board revision, never the input file or journal.
 // scratch holds image_bytes for the whole call. update requires the exact candidate there.
-// Invoke once at cold entry, before any boot choice. All failures keep the menu open.
+// Invoke at cold entry, before any boot choice, and again when the owner asks: the caller clears the marker first, which
+// this boot's own run may have left. Any result but idle, probed and verified keeps the menu open.
 Result run(Platform& io, Task task, Byte* scratch, U32 candidate_size, const hash::Digest& pin, U32 revision);
 }}
 #endif

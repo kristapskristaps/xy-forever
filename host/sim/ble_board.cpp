@@ -16,7 +16,7 @@ namespace xyf_sim {
 namespace {
 using namespace bluetooth;
 
-const char* blocked = nullptr;
+const char* blocked = nullptr; // why no OS starts
 const U32 address = 0x11b0128c;
 
 Load read_file(const std::string& path, Bytes& out, size_t max) {
@@ -59,8 +59,10 @@ static_assert(sizeof(Chip) <= sizeof(Shared::ble_chip) && alignof(Chip) <= 4 && 
               "the chip's RAM in the board's shared memory");
 struct Board : Model {
     std::string job, chip;
+    const hash::Digest* pin = &fixture;
     explicit Board(Media& storage, const std::string& path)
         : Model(storage, reinterpret_cast<Chip*>(shared->ble_chip)), job(path + ".ble-job"), chip(path + ".ble-chip") {}
+    bool whole(const Byte* application) const override { return approved(application, *pin); }
     bool powered() override {
         return Model::powered() && !shared->battery_silent && !shared->battery_supplies &&
                shared->battery_percent >= 30 && shared->battery_limit_ma >= 500 && shared->battery_ma >= 0;
@@ -88,6 +90,7 @@ struct Board : Model {
         }
     }
     Load load(Record& r, Byte* image, U32& size) override {
+        media.journal.clear();
         auto got = read_file(job, media.journal, sizeof(Record) + image_bytes);
         return got == Load::present ? Model::load(r, image, size) : got;
     }
@@ -103,11 +106,11 @@ struct Board : Model {
         static const struct {
             const char* name;
             U32 number;
-        } extra[] = {{"temporary", 1}, {"synced", 1},  {"renamed", 1}, {"marker", 0},      {"invalid", 0},
-                     {"header", 0},    {"erased", 29}, {"half", 29},   {"finish", 0},      {"record", 4},
-                     {"record", 8},    {"record", 16}, {"renamed", 2}, {"exit", 0},        {"jump", 0},
-                     {"temporary", 3}, {"renamed", 3}, {"clear", 0},   {"temporary", 2},   {"synced", 2},
-                     {"synced", 3},    {"session", 0}, {"prepare", 0}, {"app_greeting", 0}};
+        } extra[] = {{"temporary", 1}, {"synced", 1},         {"renamed", 1},     {"marker", 0}, {"invalid", 0},
+                     {"header", 0},    {"erased", 29},        {"half", 29},       {"finish", 0}, {"record", 4},
+                     {"record", 8},    {"record", 16},        {"exit", 0},        {"jump", 0},   {"app_greeting", 0},
+                     {"temporary", 2}, {"synced", 2},         {"renamed", 2},     {"clear", 0},  {"session", 0},
+                     {"prepare", 0},   {"record_erasing", 1}, {"record_word", 32}};
         bool match = cut > 0 && U32(cut) == index && !std::strcmp(what, "accepted");
         if (cut < 0 && cut >= -int(sizeof(extra) / sizeof(extra[0]))) {
             const auto& item = extra[-cut - 1];
@@ -124,35 +127,49 @@ struct Board : Model {
     }
 };
 
+enum Action { resume = 0, probe = 1, update = 2, official = 3 };
 Result start(Board& board, int action) {
     Media& media = board.media;
+    const std::string input = std::string(shared->bootpart) + ".ble-input";
     const Load journal = read_file(board.job, media.journal, sizeof(Record) + image_bytes);
     const Load chip = read_file(board.chip, media.flash, media.flash.size());
-    if (journal == Load::failed || chip == Load::failed || media.flash.size() != 16 + 60 * 4096 ||
-        (journal == Load::present && chip == Load::missing))
-        return Result::media;
-    if (journal == Load::missing && (!board.valid() || board.updated())) return Result::corrupt;
-    const bool official = journal == Load::present ? media.journal.size() > 24 && media.journal[24] == 1 : action == 3;
-    const auto& pin = official ? official_102 : fixture;
-    // Independent simulation oracle: the loader's version alone cannot detect a damaged
-    // application. Do not use this as a substitute for a hardware verification mechanism.
-    if (journal == Load::present && media.journal.size() >= sizeof(Record) && media.journal[5] >= 2 &&
-        (!board.updated() || !approved(media.flash.data() + 16, pin)))
-        return Result::corrupt;
+    if (chip == Load::failed || media.flash.size() != Media().flash.size()) return Result::media;
+    bool real = journal == Load::present && media.journal.size() > 24 && media.journal[24] == 1;
+    if (action >= update) real = action == official;
+    if (real) board.pin = &official_102;
     Bytes scratch(image_bytes);
     Task task = Task::startup;
-    if (action == 1) task = Task::probe;
-    if (action >= 2) {
+    if (action == probe) task = Task::probe;
+    if (action >= update) {
         task = Task::update;
-        if (action == 3) {
-            if (read_file(std::string(shared->bootpart) + ".ble-input", scratch, image_bytes) != Load::present ||
-                scratch.size() != image_bytes)
-                return Result::corrupt;
-        } else scratch = sample();
+        if (!real) scratch = sample();
+        else if (read_file(input, scratch, image_bytes) != Load::present || scratch.size() != image_bytes)
+            return Result::corrupt;
         if (chip == Load::missing && !board.persist_flash()) return Result::media;
     }
     board.fault = Fault(shared->ble_fault.load());
-    return run(board, task, scratch.data(), U32(scratch.size()), pin, 0);
+    board.pass(1600); // the chip has greeted since power-on, as in the captures of an OP-XY
+    return run(board, task, scratch.data(), U32(scratch.size()), *board.pin, 0);
+}
+void work(int action) {
+    Media media;
+    Board board(media, shared->bootpart);
+    const Result result = start(board, action);
+    if (board.unsafe) crash("unsafe simulated Bluetooth command");
+    // What only the simulator can look at: the flash itself.
+    if (result == Result::verified && !(board.updated() && board.whole(media.flash.data() + 16)))
+        crash("Bluetooth reported done without the whole application");
+    // The pages written stay on the chip whatever restarts next (a cut stores them itself).
+    if (board.chunks && !board.persist_flash()) crash("could not preserve Nordic flash");
+    shared->ble_prepares = board.prepares;
+    shared->ble_chunks = board.chunks;
+    shared->ble_exits = board.exits;
+    shared->ble_marker = board.marker();
+    shared->ble_result = int(result);
+    log("Bluetooth: %s, %u prepares, %u chunks, %u exits", message(result), board.prepares, board.chunks, board.exits);
+    blocked =
+        result == Result::idle || result == Result::probed || result == Result::verified ? nullptr : message(result);
+    if (blocked) board.show(blocked);
 }
 }
 const char* ble_blocked() { return blocked; }
@@ -165,21 +182,6 @@ void ble_startup() {
     if (!action && lstat((path + ".ble-job").c_str(), &st) < 0 && errno == ENOENT &&
         lstat((path + ".ble-chip").c_str(), &st) < 0 && errno == ENOENT)
         return;
-    Media media;
-    Board board(media, path);
-    const Result result = start(board, action);
-    if (board.unsafe) crash("unsafe simulated Bluetooth command");
-    // The pages written stay on the chip whatever restarts next (a cut stores them itself).
-    if (board.chunks && !board.persist_flash()) crash("could not preserve Nordic flash");
-    shared->ble_prepares = board.prepares;
-    shared->ble_chunks = board.chunks;
-    shared->ble_exits = board.exits;
-    shared->ble_marker = board.marker();
-    shared->ble_result = int(result);
-    log("Bluetooth: %s, %u prepares, %u chunks, %u exits", message(result), board.prepares, board.chunks, board.exits);
-    if (result != Result::idle && result != Result::probed && result != Result::verified) {
-        blocked = message(result);
-        board.show(blocked);
-    }
+    work(action);
 }
 }

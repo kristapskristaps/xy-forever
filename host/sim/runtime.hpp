@@ -231,7 +231,7 @@ struct Shared {
     int port; // the USB CDC endpoint's TCP port (127.0.0.1)
     std::atomic<int32_t> ble_task, ble_fault, ble_cut, ble_result, ble_prepares, ble_chunks, ble_exits, ble_marker;
     alignas(8)
-        uint8_t ble_chip[4608]; // the Nordic's RAM (ble_model.hpp Chip): zero at power-on, kept by every other restart
+        uint8_t ble_chip[5632]; // the Nordic's RAM (ble_model.hpp Chip): zero at power-on, kept by every other restart
     char root[1024], bootpart[1024];
 };
 extern Shared* shared;

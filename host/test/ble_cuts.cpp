@@ -3,6 +3,7 @@
 #include "ble_model.hpp"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
@@ -13,22 +14,27 @@ namespace {
 struct Rig : Model {
     const Bytes& image;
     const hash::Digest& pin;
-    Rig(Media& m, const Bytes& bytes, const hash::Digest& digest, Chip* kept = nullptr)
-        : Model(m, kept), image(bytes), pin(digest) {}
+    // waited: how long the chip has been on when XY Forever first reads the port.
+    Rig(Media& m, const Bytes& bytes, const hash::Digest& digest, Chip* kept = nullptr, U32 waited = 1600)
+        : Model(m, kept), image(bytes), pin(digest) {
+        pass(waited);
+    }
+    bool whole(const Byte* application) const override { return !std::memcmp(application, image.data(), image_bytes); }
     Result boot(Task task = Task::startup) {
         Bytes scratch(image_bytes, 0);
         if (task == Task::update) scratch = image;
         Result result = run(*this, task, scratch.data(), U32(scratch.size()), pin, 0);
         assert(!unsafe);
+        assert(result != Result::verified || (updated() && whole(media.flash.data() + 16)));
         return result;
     }
     // Only the Blackfin restarted: an open session ends nowhere but at a power cycle, and waiting for that costs nothing.
     void kept_running(Chip kept) {
         const Bytes journal = media.journal, flash = media.flash;
-        const bool session = kept.session;
+        const bool silent = kept.session || kept.off || (kept.application && !kept.runs);
         Rig after(media, image, pin, &kept);
         const Result result = after.boot();
-        if (!session) {
+        if (!silent) {
             assert(result == Result::verified);
             return after.confirmed();
         }
@@ -37,33 +43,40 @@ struct Rig : Model {
     }
     void confirmed() {
         assert(chip.application && updated() && flag == 0 && media.journal.size() == sizeof(Record));
-        assert(!std::memcmp(media.flash.data() + 16, image.data(), image_bytes));
+        assert(whole(media.flash.data() + 16));
         Rig next(media, image, pin);
-        assert(next.boot() == Result::idle && !next.commands && !next.writes);
+        assert(next.boot() == Result::idle && !next.changes && !next.writes);
+    }
+    // This start changes nothing and keeps every OS from starting.
+    void blocked(Result expected) {
+        const Bytes journal = media.journal, flash = media.flash;
+        assert(boot() == expected && !changes && !writes && media.journal == journal && media.flash == flash);
     }
 };
 
 struct Sweep : Rig {
-    bool full;
+    U32 part, parts; // parts 0: a sample
     unsigned cuts = 0, restarts = 0;
     std::map<std::string, unsigned> coverage;
-    Sweep(Media& m, const Bytes& bytes, const hash::Digest& digest, bool all) : Rig(m, bytes, digest), full(all) {}
+    Sweep(Media& m, const Bytes& bytes, const hash::Digest& digest, U32 one, U32 of)
+        : Rig(m, bytes, digest), part(one), parts(of) {}
     void point(const char* name, U32 number) override {
         ++coverage[name];
-        if (!full && number > 4 && number != 494 && number != 988 && number != 16) return;
-        ++cuts;
+        const bool inside = !std::strncmp(name, "record_", 7); // drawn cells, many times over
+        if (!parts && (inside ? number % 4 != 0 : number > 4 && number != 494 && number != 988)) return;
+        if (++cuts % (parts ? parts : 1) != part) return;
         Media saved = media;
         Rig after(saved, image, pin);
         Result result = after.boot();
         if (media.journal.empty()) {
-            assert(result == Result::idle && after.valid() && !after.updated() && !after.commands && !prepares);
+            assert(result == Result::idle && after.valid() && !after.updated() && !after.changes && !prepares);
         } else if (media.journal.size() == sizeof(Record)) {
-            assert(result == Result::idle && chip.application && after.updated() && !after.commands);
+            assert(result == Result::idle && chip.application && after.updated() && !after.changes);
         } else {
             if (result != Result::verified) std::fprintf(stderr, "cut %s %u: %s\n", name, number, message(result));
             assert(result == Result::verified && after.screen == "Finishing Bluetooth update...");
-            // After a confirmed finish, a reset must never erase the application again.
-            assert(after.prepares == (media.journal[5] == 1 ? 1u : 0u));
+            // Once its loader says 1.0.2, a power cut never costs another write.
+            assert(after.prepares == (updated() ? 0u : 1u));
             after.confirmed();
             // The moments the chip waits for the Blackfin, not inside one of its own steps.
             for (const char* rest : {"read", "save", "sync", "publish", "marker", "ack", "reply", "loader_greeting"})
@@ -76,21 +89,22 @@ struct Sweep : Rig {
     }
 };
 
-void sweep(const Bytes& image, const hash::Digest& pin, bool all) {
+void sweep(const Bytes& image, const hash::Digest& pin, U32 part, U32 parts) {
     Media media;
-    Sweep transfer(media, image, pin, all);
+    Sweep transfer(media, image, pin, part, parts);
     assert(transfer.boot(Task::update) == Result::verified);
     transfer.confirmed();
     for (const char* stage : {"chunk", "accepted", "ack"}) assert(transfer.coverage[stage] == 988);
-    for (const char* stage : {"erased", "half", "programmed"}) assert(transfer.coverage[stage] == 60);
-    for (const char* stage : {"save", "sync", "publish"}) assert(transfer.coverage[stage] == 3);
+    for (const char* stage : {"erasing", "erased", "half", "programmed"}) assert(transfer.coverage[stage] == 60);
+    for (const char* stage : {"save", "sync", "publish"}) assert(transfer.coverage[stage] == 2);
     assert(transfer.coverage["record"] == 4);
+    for (const char* stage : {"record_erasing", "record_word"}) assert(transfer.coverage[stage] == 48);
     for (const char* stage :
          {"marker", "session", "prepare", "invalid", "header", "finish", "exit", "jump", "app_greeting", "clear"})
         assert(transfer.coverage[stage] == 1);
-    assert(transfer.restarts > 20);
-    std::printf("%u cut and %u restart snapshots checked (%s), source events:\n", transfer.cuts, transfer.restarts,
-                all ? "full" : "sample");
+    assert(parts || transfer.restarts > 15);
+    std::printf("%u cuts, part %u of %u, %u restarts checked, source events:\n", transfer.cuts, part, parts,
+                transfer.restarts);
     for (auto& pair : transfer.coverage) std::printf("  %s %u\n", pair.first.c_str(), pair.second);
 }
 
@@ -99,11 +113,11 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     for (bool running : {false, true}) {
         Media media;
         Rig probe(media, image, pin);
-        probe.chip.application = running;
+        if (running) probe.leave();
         assert(probe.boot(Task::probe) == Result::probed && probe.chip.application && probe.exits == 2);
         assert(!probe.prepares && !probe.writes && media.flash == baseline.flash && media.journal.empty());
         Rig start(media, image, pin);
-        start.chip.application = running;
+        if (running) start.leave();
         start.fault = Fault::busy;
         start.millis = 0xfffffffeu;
         assert(start.boot(Task::update) == Result::verified && start.chunks == 988);
@@ -115,17 +129,18 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     crossed.fault = Fault::session_greeting;
     assert(crossed.boot(Task::update) == Result::verified && crossed.prepares == 1);
     crossed.confirmed();
-    for (Fault f :
-         {Fault::silence, Fault::bad_crc, Fault::stale_route, Fault::foreign, Fault::wrong_loader, Fault::late_greeting,
-          Fault::lost_prepare, Fault::lost_chunk, Fault::lost_finish, Fault::refuse, Fault::forever_busy, Fault::stuck,
-          Fault::wrong_runtime, Fault::no_runtime, Fault::bad_readback, Fault::marker_failed, Fault::low_at_prepare}) {
+    for (Fault f : {Fault::silence, Fault::bad_crc, Fault::stale_route, Fault::foreign, Fault::wrong_loader,
+                    Fault::restart, Fault::lost_prepare, Fault::lost_chunk, Fault::lost_finish, Fault::refuse,
+                    Fault::forever_busy, Fault::stuck, Fault::wrong_runtime, Fault::no_runtime, Fault::bad_readback,
+                    Fault::marker_failed, Fault::low_at_prepare, Fault::weak_bit}) {
         Media media;
         Rig bad(media, image, pin);
         bad.fault = f;
         assert(bad.boot(Task::update) != Result::verified);
-        if (f != Fault::no_runtime && f != Fault::wrong_runtime && f != Fault::stuck) assert(!bad.exits);
+        if (f != Fault::no_runtime && f != Fault::wrong_runtime && f != Fault::stuck && f != Fault::weak_bit)
+            assert(!bad.exits);
         if (f == Fault::lost_finish) assert(bad.finishes == 1 && bad.updated());
-        if (f == Fault::lost_chunk || f == Fault::late_greeting) assert(bad.chunks == 494 && !bad.valid());
+        if (f == Fault::lost_chunk || f == Fault::restart) assert(bad.chunks == 494 && !bad.valid());
         if (f == Fault::lost_prepare) assert(bad.prepares == 1 && !bad.chunks && !bad.valid());
         if (f == Fault::low_at_prepare || f == Fault::bad_readback || f == Fault::marker_failed) assert(!bad.prepares);
         if (media.journal.empty()) {
@@ -152,15 +167,8 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     Rig interrupted(media, image, pin);
     interrupted.fault = Fault::lost_chunk;
     assert(interrupted.boot(Task::update) == Result::transfer);
-    for (U32 i = 0; i <= sizeof(Record); ++i) {
-        Media damaged = media;
-        damaged.journal[i] ^= 1;
-        Rig fail(damaged, image, pin);
-        assert(fail.boot() == Result::corrupt && !fail.commands && !fail.writes);
-    }
     Rig refuse(media, image, pin);
     assert(refuse.boot(Task::probe) == Result::conflict && !refuse.commands);
-    assert(refuse.boot(Task::update) == Result::conflict && !refuse.commands);
     Rig no_power(media, image, pin);
     no_power.power = false;
     assert(no_power.boot() == Result::battery && !no_power.commands && !no_power.writes);
@@ -169,7 +177,7 @@ void faults(const Bytes& image, const hash::Digest& pin) {
         Rig deaf(media, image, pin);
         deaf.fault = f;
         const bool answers = f == Fault::foreign || f == Fault::wrong_loader;
-        assert(deaf.boot() == (answers ? Result::peer : Result::power_cycle) && !deaf.changes && !deaf.writes);
+        deaf.blocked(answers ? Result::peer : Result::power_cycle);
     }
     for (U32 n = 2; n <= attempts; ++n) {
         Rig retry(media, image, pin);
@@ -177,10 +185,7 @@ void faults(const Bytes& image, const hash::Digest& pin) {
         assert(retry.boot() == Result::transfer && !retry.exits && retry.flag == pending);
         assert(media.journal[6] == n);
     }
-    for (int i = 0; i < 5; ++i) {
-        Rig stopped(media, image, pin);
-        assert(stopped.boot() == Result::exhausted && !stopped.changes && !stopped.writes && stopped.flag == pending);
-    }
+    for (int i = 0; i < 5; ++i) Rig(media, image, pin).blocked(Result::exhausted);
 }
 
 // The journal and chip after this many tries, the last one ended by fault f.
@@ -195,73 +200,243 @@ Media tries(const Bytes& image, const hash::Digest& pin, U32 count, Fault f) {
     return media;
 }
 
-// The limit counts the tries that erase, never what only asks the chip or starts its application.
-void limit(const Bytes& image, const hash::Digest& pin) {
-    Media installed = tries(image, pin, attempts, Fault::no_runtime);
-    assert(installed.journal[5] == 2);
-    const Bytes saved = installed.journal;
-    for (int i = 0; i < 5; ++i) {
-        Rig quiet(installed, image, pin);
-        quiet.fault = Fault::no_runtime;
-        assert(quiet.boot() == Result::unconfirmed && quiet.exits == 1 && !quiet.prepares && !quiet.writes);
-        assert(installed.journal == saved);
+const U32 page = 4096;
+const Byte written = 1, unstarted = 2; // the journal's phases
+// The owner asks: a fresh set of tries, and the chip ends with the whole application.
+void repaired(Media& media, const Bytes& image, const hash::Digest& pin) {
+    Media cut = media;
+    Rig fails(cut, image, pin);
+    fails.fault = Fault::lost_chunk;
+    assert(fails.boot(Task::update) == Result::transfer && cut.journal[5] == written && cut.journal[6] == 1);
+    Rig asked(media, image, pin);
+    assert(asked.boot(Task::update) == Result::verified && asked.prepares == 1);
+    asked.confirmed();
+}
+void version(Media& media, U32 last, U32 build = 0) {
+    const Byte record[] = {
+        0x19, 0xb6, 0x82, 0x5a, 1, 0, 0, 0, Byte(last), Byte(last >> 8), Byte(build), Byte(build >> 8)};
+    std::copy(record, record + sizeof(record), media.flash.begin());
+}
+void erase_record(Media& media) { std::fill(media.flash.begin(), media.flash.begin() + 16, 255); }
+
+// 1: whatever became of the job, a loader without an application blocks the OS, and the owner's yes writes it again.
+void dead_ends(const Bytes& image, const hash::Digest& pin) {
+    Media receipt;
+    Rig done(receipt, image, pin);
+    assert(done.boot(Task::update) == Result::verified);
+    const Media cut = tries(image, pin, 1, Fault::lost_chunk);
+
+    Media lost = cut; // the job is gone, the chip half written
+    lost.journal.clear();
+    for (int i = 0; i < 4; ++i) Rig(lost, image, pin).blocked(Result::broken);
+    repaired(lost, image, pin);
+    for (U32 torn : {4u, 8u}) { // the all-ones forms
+        Media half = cut;
+        half.journal.clear();
+        version(half, 2);
+        std::fill(half.flash.begin() + torn, half.flash.begin() + 16, 255);
+        Rig(half, image, pin).blocked(Result::broken);
+        repaired(half, image, pin);
     }
-    Rig greets(installed, image, pin);
-    assert(greets.boot() == Result::verified && greets.exits == 1 && !greets.prepares);
-    greets.confirmed();
+    Media spent = tries(image, pin, attempts, Fault::lost_chunk);
+    Rig(spent, image, pin).blocked(Result::exhausted);
+    repaired(spent, image, pin);
 
-    // The chip answers, running 1.0.2: done, whatever the journal had seen of it.
-    Media finished = tries(image, pin, attempts, Fault::lost_finish);
-    assert(finished.journal[5] == 1);
-    Chip runs = {};
-    runs.application = true;
-    Rig running(finished, image, pin, &runs);
-    assert(running.boot() == Result::verified && !running.changes);
-    running.confirmed();
+    Media back = receipt; // stock put 1.0.1 back
+    back.flash = Media().flash;
+    Rig(back, image, pin).blocked(Result::idle);
+    Media stopped = back; // or was cut while it did
+    repaired(back, image, pin);
+    erase_record(stopped);
+    Rig(stopped, image, pin).blocked(Result::broken);
+    repaired(stopped, image, pin);
 
-    // Its loader holds 1.0.2, so the last try reached its finish: only the start is left. The record is torn until then.
-    struct Ends : Rig {
-        U32 at;
-        bool ended = false;
-        Media left;
-        Ends(Media& m, const Bytes& bytes, const hash::Digest& digest, U32 n) : Rig(m, bytes, digest), at(n) {}
-        void point(const char* name, U32 number) override {
-            if (ended || std::strcmp(name, "record") || number != at) return;
-            ended = true;
-            left = media;
+    for (U32 i = 0; i <= sizeof(Record); ++i) { // the last one in the image
+        Media damaged = cut;
+        damaged.journal[i] ^= 1;
+        Rig(damaged, image, pin).blocked(i < sizeof(Record) ? Result::broken : Result::corrupt);
+        if (i % 16 == 0) repaired(damaged, image, pin);
+        Media whole;
+        whole.journal = cut.journal;
+        whole.journal[i] ^= 1;
+        Rig(whole, image, pin).blocked(Result::corrupt);
+    }
+    for (U32 size : {1u, 63u, 64u, 100u, image_bytes, image_bytes + 63}) {
+        Media damaged = cut;
+        damaged.journal.resize(size);
+        Rig(damaged, image, pin).blocked(size < sizeof(Record) ? Result::broken : Result::corrupt);
+        repaired(damaged, image, pin);
+    }
+
+    // No unfinished update: an unknown version may be a newer application, and stays.
+    for (bool record : {false, true})
+        for (bool running : {false, true}) {
+            Media newer = receipt;
+            if (!record) newer.journal.clear();
+            version(newer, 7);
+            newer.flash[16] ^= 1;
+            Rig(newer, image, pin).blocked(Result::idle);
+            const Media before = newer;
+            Rig asked(newer, image, pin);
+            asked.mixed_runs = 7;
+            if (running) asked.leave();
+            assert(asked.boot(Task::update) == Result::conflict && !asked.changes && !asked.writes);
+            assert(newer.journal == before.journal && newer.flash == before.flash);
         }
-    };
-    for (U32 bytes : {4u, 8u, 12u, 16u}) {
-        Media media = tries(image, pin, attempts - 1, Fault::lost_chunk);
-        Ends last(media, image, pin, bytes);
-        assert(last.boot() == Result::verified && last.ended && last.left.journal[5] == 1 && last.left.journal[6] == 3);
-        Rig next(last.left, image, pin);
-        const Result result = next.boot();
-        assert(!next.prepares);
-        if (bytes < 12) {
-            assert(result == Result::exhausted && !next.changes && !next.writes);
+    for (Fault f : {Fault::silence, Fault::foreign}) { // no answer, no job: nothing to hold against the OS
+        Media quiet;
+        Rig none(quiet, image, pin);
+        none.fault = f;
+        none.blocked(Result::idle);
+    }
+}
+
+// 2: frames queue while nobody reads, and past about 13 s the first is damaged.
+void queued(const Bytes& image, const hash::Digest& pin) {
+    const Media cut = tries(image, pin, 1, Fault::lost_chunk);
+    for (U32 waited : {3100u, 3500u, 5000u, 12900u, 13500u, 20000u, 40000u}) {
+        Media media;
+        Rig first(media, image, pin, nullptr, waited);
+        assert(first.boot(Task::update) == Result::verified);
+        first.confirmed();
+        Media again = cut;
+        Rig recovery(again, image, pin, nullptr, waited);
+        assert(recovery.boot() == Result::verified && recovery.prepares == 1);
+        recovery.confirmed();
+    }
+    for (bool reads : {true, false})
+        for (U32 save : {3500u, 8000u, 13500u, 20000u}) {
+            Media media;
+            Rig slow(media, image, pin);
+            slow.reads_on = reads;
+            slow.save_ms = save;
+            assert(slow.boot(Task::update) == Result::verified);
+            slow.confirmed();
+        }
+    Media media;
+    Rig restarts(media, image, pin);
+    restarts.fault = Fault::restart; // its greeting ends the transfer before the next chunk
+    assert(restarts.boot(Task::update) == Result::transfer && restarts.chunks == 494 && !restarts.exits);
+}
+
+// 3: the application's own 1.0.2 proves nothing. Stock started it without a record, over an old last page.
+void false_done(const Bytes& image, const hash::Digest& pin) {
+    for (U32 tried : {1u, attempts}) {
+        Media media = tries(image, pin, tried, Fault::lost_chunk);
+        const Bytes old = Media().flash;
+        std::copy(image.begin(), image.end(), media.flash.begin() + 16);
+        std::copy(old.begin() + 16 + 59 * page, old.end(), media.flash.begin() + 16 + 59 * page);
+        Rig started(media, image, pin);
+        started.mixed_runs = 2;
+        started.leave();
+        started.pass(1200);
+        assert(started.chip.application && started.chip.runs == 2 && !started.valid());
+        if (tried == attempts) {
+            assert(started.boot() == Result::exhausted && !started.writes);
+            repaired(media, image, pin);
             continue;
         }
-        assert(result == Result::verified && next.exits == 1);
+        assert(started.boot() == Result::verified && started.prepares == 1);
+        started.confirmed();
+    }
+}
+
+// 4: a cut inside the record's erase or its version words leaves any version.
+void torn(const Bytes& image, const hash::Digest& pin) {
+    const Media cut = tries(image, pin, 1, Fault::lost_chunk);
+    U32 noise = 1;
+    for (U32 n = 0; n < 96 + 64; ++n) {
+        Media media = cut;
+        version(media, n & 1 ? 2 : 1);
+        for (U32 bits = n < 96 ? 1 : n % 7 + 1; bits; --bits) {
+            noise = noise * 1103515245u + 12345u;
+            const U32 bit = n < 96 ? n : (noise >> 16) % 96;
+            media.flash[bit / 8] |= Byte(1 << bit % 8);
+        }
+        if (media.flash[8] == 2 && Rig(media, image, pin).updated()) continue; // not torn
+        Rig next(media, image, pin);
+        assert(next.boot() == Result::verified && next.prepares == 1);
         next.confirmed();
     }
-    Media held = tries(image, pin, attempts, Fault::lost_finish);
-    Chip open = {};
-    open.session = true;
-    Rig waits(held, image, pin, &open);
-    assert(waits.boot() == Result::power_cycle && !waits.changes && !waits.writes);
-    Rig starts(held, image, pin);
-    starts.fault = Fault::no_runtime;
-    assert(starts.boot() == Result::unconfirmed && !starts.prepares && held.journal[5] == 2 && held.journal[6] == 3);
-    Rig again(held, image, pin);
-    assert(again.boot() == Result::verified && !again.prepares);
-    again.confirmed();
+}
+
+// 5: one bit that didn't take. The finish accepts it, the loader says 1.0.2, and the application hangs.
+void unstartable(const Bytes& image, const hash::Digest& pin) {
+    Media media;
+    Rig first(media, image, pin);
+    first.fault = Fault::weak_bit;
+    assert(first.boot(Task::update) == Result::unconfirmed && first.updated() && first.exits == 2);
+    assert(media.journal[5] == unstarted && media.journal[6] == 1);
+    Media same = media;
+    Rig(same, image, pin).kept_running(first.chip); // still hanging: only a power cycle helps
+    Chip waited = first.chip; // or the loader's watchdog
+    Rig woken(same, image, pin, &waited, 10000);
+    assert(woken.boot() == Result::verified && woken.prepares == 1);
+    Rig next(media, image, pin);
+    assert(next.boot() == Result::verified && next.prepares == 1);
+    next.confirmed();
+
+    Media always;
+    U32 prepares = 0;
+    for (U32 n = 1; n <= attempts; ++n) {
+        Rig bad(always, image, pin);
+        bad.fault = Fault::weak_bit;
+        assert(bad.boot(n == 1 ? Task::update : Task::startup) == Result::unconfirmed);
+        prepares += bad.prepares;
+        assert(always.journal[5] == unstarted && always.journal[6] == n);
+    }
+    assert(prepares == attempts);
+    Rig(always, image, pin).blocked(Result::exhausted);
+    repaired(always, image, pin);
+
+    // At the limit a loader that holds 1.0.2 is started, once.
+    for (bool starts : {true, false}) {
+        Media held = tries(image, pin, attempts, Fault::lost_finish);
+        assert(held.journal[5] == written);
+        Rig last(held, image, pin);
+        if (!starts) last.fault = Fault::no_runtime;
+        assert(last.boot() == (starts ? Result::verified : Result::unconfirmed) && !last.prepares && last.exits == 1);
+        if (starts) last.confirmed();
+        else Rig(held, image, pin).blocked(Result::exhausted);
+    }
+    Media running = tries(image, pin, attempts, Fault::lost_finish);
+    Rig already(running, image, pin);
+    already.leave(); // stock started it
+    assert(already.boot() == Result::verified && !already.prepares);
+    already.confirmed();
     for (Fault f : {Fault::silence, Fault::bad_crc, Fault::foreign, Fault::wrong_loader}) {
         Media unknown = tries(image, pin, attempts, Fault::lost_chunk);
-        Rig stopped(unknown, image, pin);
-        stopped.fault = f;
-        assert(stopped.boot() == Result::exhausted && !stopped.changes && !stopped.writes);
+        Rig quiet(unknown, image, pin);
+        quiet.fault = f;
+        quiet.blocked(f == Fault::foreign || f == Fault::wrong_loader ? Result::peer : Result::power_cycle);
     }
+}
+
+// 6: the record is erased and the old application whole: stock started it.
+void old_application(const Bytes& image, const hash::Digest& pin) {
+    for (bool erased : {true, false}) {
+        Media media = tries(image, pin, 1, Fault::lost_chunk);
+        media.flash = Media().flash;
+        if (erased) erase_record(media);
+        else version(media, 65, 3);
+        Rig started(media, image, pin);
+        started.leave();
+        started.pass(1200);
+        assert(started.chip.runs == 1);
+        assert(started.boot() == Result::verified && started.prepares == 1);
+        started.confirmed();
+    }
+    // Stock's exit inside a session without a record turns the chip off: a power cycle, then the retry.
+    Media media = tries(image, pin, 1, Fault::lost_chunk);
+    Rig off(media, image, pin);
+    off.chip.session = true;
+    off.leave();
+    assert(off.chip.off);
+    Chip dead = off.chip;
+    Rig(media, image, pin).kept_running(dead);
+    Rig cold(media, image, pin);
+    assert(cold.boot() == Result::verified);
+    cold.confirmed();
 }
 
 void wire() {
@@ -288,21 +463,31 @@ void wire() {
     assert(crc16(reinterpret_cast<const Byte*>("123456789"), 9) == 0x31c3);
 }
 }
+using Case = void (*)(const Bytes&, const hash::Digest&);
+const Case cases[] = {dead_ends, queued, false_done, torn, unstartable, old_application};
+// Nothing: the protocol and a sample of the cuts. --case N: one of the cases, from 1. --all PART PARTS [IMAGE]: that part of every cut.
 int main(int argc, char** argv) {
-    bool all = argc > 1 && std::string(argv[1]) == "--all";
+    const std::string mode = argc > 2 ? argv[1] : "";
+    const U32 number = argc > 2 ? U32(std::atoi(argv[2])) : 0;
     Bytes image = sample();
-    bool real = argc > 2;
+    if (mode == "--case") {
+        cases[number - 1](image, fixture);
+        std::puts("Bluetooth model passed");
+        return 0;
+    }
+    const bool real = argc > 4;
     if (real) {
-        std::ifstream file(argv[2], std::ios::binary);
+        std::ifstream file(argv[4], std::ios::binary);
         file.read(reinterpret_cast<char*>(image.data()), image.size());
         if (!file || file.peek() != EOF || !approved(image.data(), official_102)) return 2;
     }
     const auto& pin = real ? official_102 : fixture;
     assert(approved(image.data(), pin));
     assert(crc16(image.data(), image_bytes) == (real ? 0x3b4c : 0x9017));
-    wire();
-    faults(image, pin);
-    limit(image, pin);
-    sweep(image, pin, all);
+    if (!number) {
+        wire();
+        faults(image, pin);
+    }
+    sweep(image, pin, number, mode == "--all" ? U32(std::atoi(argv[3])) : 0);
     std::puts("Bluetooth model passed");
 }

@@ -15,16 +15,21 @@ Bytes sample();
 // programmed bytes, not the RAM page buffer, its current session, or the host offset.
 struct Media {
     Bytes journal;
-    Bytes flash;
-    Media();
+    Bytes flash; // the record, then the application's 60 pages
+    Media(); // 1.0.1, whole
 };
-// The Nordic's RAM. Only its own power-on clears it: a Blackfin restart leaves an open session open.
+// The Nordic's RAM. Only its own power-on clears it: a Blackfin restart leaves an open session open. All zero: the
+// loader at power-on.
 struct Chip {
+    bool application, session, off, prepared, header; // none of the first three: the loader, outside a session
     Byte sequence;
-    bool application, session, prepared, header, reply_ready, lost;
-    Frame reply;
-    U32 received, expected_crc, product, busy;
+    Byte runs; // the application: 0 hangs (the loader's watchdog ends it), else the last number of the version it says
+    U32 millis; // since it last started, or changed to the application
+    U32 received, crc, expected_crc, product;
     Byte page[4096];
+    // What it sends waits here until the host reads. Full, it starts over: what is left begins inside a frame.
+    Byte ring[1024];
+    U32 head, tail;
 };
 enum class Fault {
     none,
@@ -33,7 +38,7 @@ enum class Fault {
     stale_route,
     foreign,
     wrong_loader,
-    late_greeting,
+    restart, // the chip restarts at chunk 494
     lost_prepare,
     lost_chunk,
     lost_finish,
@@ -46,16 +51,14 @@ enum class Fault {
     bad_readback,
     marker_failed,
     low_at_prepare,
-    session_greeting // one more loader greeting, sent just before the session opened
+    session_greeting, // one more loader greeting, sent just before the session opened
+    weak_bit // one flash bit never programs, and the finish doesn't notice
 };
 
 class Model : public Platform {
 public:
-    // kept: the chip a Blackfin restart left running (its reply on the way is lost). None: the chip powers on too.
-    explicit Model(Media& storage, Chip* kept = nullptr) : media(storage), chip(kept ? *kept : own) {
-        chip.reply_ready = chip.lost = false;
-        chip.busy = 0;
-    }
+    // kept: the chip a Blackfin restart left running, with what it still has to send. None: the chip powers on too.
+    explicit Model(Media& storage, Chip* kept = nullptr) : media(storage), chip(kept ? *kept : own) {}
     Model(const Model&) = delete;
     Media& media;
     Chip own = {};
@@ -63,6 +66,9 @@ public:
     Fault fault = Fault::none;
     U32 millis = 0, flag = 0, prepares = 0, chunks = 0, finishes = 0, exits = 0, writes = 0, commands = 0;
     U32 changes = 0; // commands other than a query
+    U32 save_ms = 3500; // how long a journal write takes
+    bool reads_on = true; // the port is read meanwhile, as Platform::replace asks
+    Byte mixed_runs = 0; // Chip::runs of an application that is neither version whole
     bool power = true;
     std::string screen;
     // A power cycle: the same Media in a new Model. A Blackfin restart: the same Media and Chip.
@@ -77,17 +83,28 @@ public:
     void progress(U32 acknowledged_bytes) override;
     bool send(const Wire& wire) override;
     bool receive(Wire& wire, U32 timeout_ms) override;
+    // Time passes and nobody reads the port.
+    void pass(U32 ms);
+    // What the loader does on exit, whoever sends it: stock does without asking.
+    void leave();
     bool valid() const;
-    bool updated() const;
-    bool unsafe = false, greets = false;
+    bool updated() const; // the loader says 1.0.2+0
+    bool unsafe = false; // the updater did what it never may
 
 protected:
     virtual bool persist_flash() { return true; }
+    virtual bool whole(const Byte*) const { return false; } // the new application, every byte
 
 private:
+    Byte awaits = 0; // the route of a reply not read yet
+    bool asked = false; // the last command was a query, answered
+    U32 noise = 0x2545f491;
+    U32 random();
+    void emit(Byte route, Byte type, const Byte* data, U32 size);
+    void greet();
     bool program_page(U32 number);
     bool request(const Frame& f);
-    void info();
+    void info(Byte route);
 };
 }}
 #endif

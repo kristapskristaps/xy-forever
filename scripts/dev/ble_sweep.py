@@ -5,7 +5,9 @@ uv run python scripts/dev/ble_sweep.py [--official]
 
 import argparse
 import hashlib
+import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -55,26 +57,36 @@ def sweep(folder, official, cuts):
                 or chip.read_bytes()[16 : 16 + len(data)] != data
             ):
                 raise RuntimeError(f'cut {cut}: incomplete recovery: {result}')
-            if idx % 100 == 0:
-                print(f'{idx} board cuts passed', flush=True)
         if not board.control('power plain')['ok']:
             raise RuntimeError('plain power-on refused')
         board.advance(5000)
         if not all(board.status()[cpu] == 'os' for cpu in ('a', 'b')):
             raise RuntimeError('boot still blocked after successful recovery')
-    print(f'{len(cuts)} board cuts passed and both processors booted')
+    return len(cuts)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--official', action='store_true', help='use the private stock 1.2.5 application')
     args = parser.parse_args()
-    tool = [xyf_hosttest.program('ble_cuts'), '--all']
-    if args.official:
-        tool.append(OFFICIAL)
-    subprocess.run(tool, check=True, timeout=300)
-    with TemporaryDirectory(prefix='xyf-ble-') as tmp:
-        sweep(Path(tmp), args.official, [*range(-1, -25, -1), *range(1, 989)])
+    tool = str(xyf_hosttest.program('ble_cuts'))
+    image = [str(OFFICIAL)] if args.official else []
+    cuts = [*range(-1, -24, -1), *range(1, 989)]
+    parts = max(2, min(8, (os.cpu_count() or 2) - 2))
+
+    def native(part):
+        subprocess.run(
+            [tool, '--all', str(part), str(parts), *image], check=True, timeout=600, stdout=subprocess.DEVNULL
+        )
+
+    def board(part):
+        with TemporaryDirectory(prefix='xyf-ble-') as tmp:
+            return sweep(Path(tmp), args.official, cuts[part::parts])
+
+    with ThreadPoolExecutor(parts) as pool:
+        list(pool.map(native, range(parts)))
+        print('every cut of the model passed', flush=True)
+        print(f'{sum(pool.map(board, range(parts)))} board cuts passed, and every board booted')
 
 
 if __name__ == '__main__':

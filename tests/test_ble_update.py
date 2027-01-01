@@ -14,15 +14,34 @@ from conftest import verified_build
 
 from xy_forever import usb_proto as P
 from xyf_dev import sim
-from xyf_dev.host import xyf_host
+
+
+def native(*args):
+    report = subprocess.run([xyf_hosttest.program('ble_cuts'), *args], capture_output=True, text=True, timeout=45)
+    assert report.returncode == 0, report.stdout + report.stderr
+    assert 'Bluetooth model passed' in report.stdout
 
 
 @pytest.mark.gate
 def test_bluetooth_protocol_and_sampled_cuts():
     """Protocol and journal faults, reduced cut matrix. scripts/dev/ble_sweep.py runs the whole set."""
-    report = subprocess.run([xyf_hosttest.program('ble_cuts')], capture_output=True, text=True, timeout=24)
-    assert report.returncode == 0, report.stdout + report.stderr
-    assert 'Bluetooth model passed' in report.stdout
+    native()
+
+
+@pytest.mark.gate
+@pytest.mark.parametrize(
+    'case',
+    [
+        'whatever became of the job, the owner can repair a chip without an application',
+        'greetings queued while nobody read the port are skipped',
+        'an application that says 1.0.2 is not done without the loader',
+        'a torn version is written again',
+        'an application that does not start is written again',
+        'the old application running without its record is updated',
+    ],
+)
+def test_bluetooth_recovery(case, request):
+    native('--case', str(request.node.callspec.indices['case'] + 1))
 
 
 class Board(T.Driver):
@@ -67,7 +86,7 @@ class BluetoothTest(Board, unittest.TestCase):
             self.assertFalse(self.journal.exists())
 
     def test_cut_at_publish_erase_middle_commit_and_release(self):
-        for cut in [-1, -3, -5, 494, -10, -11, -12, -13, -14, -15, -16, -17, -18]:
+        for cut in [-1, -3, -5, 494, *range(-10, -20, -1), -22, -23]:
             with self.subTest(cut=cut):
                 self.journal.unlink(missing_ok=True)
                 self.chip.unlink(missing_ok=True)
@@ -82,8 +101,8 @@ class BluetoothTest(Board, unittest.TestCase):
                     continue
                 self.assertEqual(self.chip.read_bytes()[8], 2)
                 self.assertEqual(len(self.journal.read_bytes()), 64)
-                self.assertEqual(result['prepares'], int(cut in (-3, -5, 494, -10, -11, -12)))
-                self.assertEqual(result['result'], 0 if cut in (-17, -18) else 2)
+                self.assertEqual(result['prepares'], int(cut in (-3, -5, 494, -10, -11, -22, -23)))
+                self.assertEqual(result['result'], 0 if cut in (-18, -19) else 2)
         self.assertEqual(self.sim.status()['boot_writes'], 0)
         self.command('power plain')
         self.assertEqual(self.sim.status()['b'], 'os')
@@ -101,22 +120,46 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertEqual((result['result'], result['prepares'], result['exits']), (5, 0, 0))
         stored = self.journal.read_bytes()
         self.assertIn('Finishing Bluetooth update...', (self.dir / 'log.txt').read_text())
-        self.assertIn('Bluetooth recovery stopped', (self.dir / 'log.txt').read_text())
+        self.assertIn('Bluetooth repair failed', (self.dir / 'log.txt').read_text())
         dev = self.connect(startup_ready=True)
         for kind, payload in [(P.CONTINUE, b''), (P.ids.LIBRARY_BOOT, b'opxy-121\0'), (P.REBOOT, struct.pack('<I', 1))]:
             self.assertEqual(dev.call(kind, payload)[0], P.ids.S_REFUSED)
-        for down in (1, 0):
-            self.sim.control(f'realkey {xyf_host.KEYS["m4"]} {down}')
-            self.sim.advance(200)
         self.sim.advance(5000)
         self.assertTrue(self.sim.status()['listening'])
         self.assertEqual(self.journal.read_bytes(), stored)
         self.assertEqual(self.sim.status()['boot_writes'], 0)
+        # The owner asks: written again, whatever the limit says, and the OS can start.
+        dev.t.close()
+        result = self.command('ble update')
+        self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
+        self.command('power plain')
+        self.assertEqual(self.sim.status()['b'], 'os')
 
-    def test_restart_with_corrupt_or_missing_job(self):
+    def test_a_chip_without_an_application_is_repaired_whatever_became_of_the_job(self):
         self.sim.set('ble_fault', 7)  # lost prepare ACK
         self.assertEqual(self.command('ble update')['exits'], 0)
-        stored = self.journal.read_bytes()
+        self.sim.set('ble_fault', 0)
+        job, chip = self.journal.read_bytes(), self.chip.read_bytes()
+        short = job[:5]  # unreadable
+        for broken, expected in ((None, 12), (short, 12), (job[:64], 4), (job[:-1] + bytes([job[-1] ^ 1]), 4)):
+            with self.subTest(size=broken and len(broken)):
+                self.chip.write_bytes(chip)
+                if broken is None:
+                    self.journal.unlink()
+                else:
+                    self.journal.write_bytes(broken)
+                result = self.command('power plain')
+                self.assertEqual((result['result'], result['prepares'], result['exits']), (expected, 0, 0))
+                self.assertTrue(self.sim.status()['listening'])
+                self.assertEqual(self.chip.read_bytes(), chip)
+                result = self.command('ble update')
+                self.assertEqual((result['result'], result['prepares']), (2, 1))
+                self.assertEqual(self.command('power plain')['result'], 0)
+                self.assertEqual(self.sim.status()['b'], 'os')
+
+    def test_a_new_process_finishes_the_job(self):
+        self.sim.set('ble_fault', 7)
+        self.assertEqual(self.command('ble update')['exits'], 0)
         self.sim.stop()
         self.sim = sim.Simulator(
             self.dir / 'yaffs2', self.dir / 'bootpart.bin', binary=self.out, log=self.dir / 'second.log', play=False
@@ -124,15 +167,6 @@ class BluetoothTest(Board, unittest.TestCase):
         self.sim.advance(5000)
         self.assertEqual(self.sim.status()['b'], 'os')
         self.assertEqual(self.sim.control('ble status')['result'], 2)
-        for broken in (stored[:32], stored[:64], stored[:-1] + bytes([stored[-1] ^ 1]), None):
-            if broken is None:
-                self.journal.unlink()
-            else:
-                self.journal.write_bytes(broken)
-            result = self.command('power plain')
-            self.assertIn(result['result'], (3, 4))
-            self.assertEqual((result['prepares'], result['exits']), (0, 0))
-            self.assertTrue(self.sim.status()['listening'])
 
     def test_repeated_cut_spends_the_retry_before_prepare(self):
         self.sim.set('ble_fault', 8)
@@ -147,25 +181,21 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertEqual(self.command('power plain')['result'], 5)
         self.assertTrue(self.sim.status()['listening'])
 
-    def test_runtime_proof_is_required_but_does_not_erase_again(self):
+    def test_an_application_that_does_not_start_is_written_again(self):
         self.sim.set('ble_fault', 15)  # no application greeting
-        result = self.command('ble update')
-        self.assertEqual((result['result'], result['marker']), (9, 0xAB0D))
-        # Installed and still pending. Even an explicit new request cannot replace it.
-        saved = self.journal.read_bytes()
-        self.assertEqual((saved[5], saved[6], len(saved)), (2, 1, 64 + 244816))
-        self.assertEqual(self.command('ble update')['result'], 10)
-        self.assertEqual(self.journal.read_bytes(), saved)
+        for n, cmd in enumerate(('ble update', 'power plain', 'power plain'), 1):
+            result = self.command(cmd)
+            self.assertEqual((result['result'], result['prepares'], result['marker']), (9, 1, 0xAB0D))
+            saved = self.journal.read_bytes()
+            self.assertEqual((saved[5], saved[6], len(saved)), (2, n, 64 + 244816))
+        result = self.command('power plain')
+        self.assertEqual((result['result'], result['prepares'], result['exits']), (5, 0, 0))
+        self.assertEqual(self.command('ble update')['result'], 9)
+        self.assertEqual(self.journal.read_bytes()[5:7], bytes((2, 1)))  # asked for: a fresh set of tries
         self.sim.set('ble_fault', 0)
         verified = self.command('power plain')
-        self.assertEqual((verified['result'], verified['prepares'], verified['marker']), (2, 0, 0))
+        self.assertEqual((verified['result'], verified['prepares'], verified['marker']), (2, 1, 0))
         self.assertEqual(self.sim.status()['b'], 'os')
-        # The simulation can independently check a corrupted flash image against the pin.
-        corrupted = bytearray(self.chip.read_bytes())
-        corrupted[20] ^= 1
-        self.chip.write_bytes(corrupted)
-        self.assertEqual(self.command('power plain')['result'], 4)
-        self.assertTrue(self.sim.status()['listening'])
 
     def test_only_a_power_cycle_ends_the_session_and_waiting_for_it_costs_no_try(self):
         self.sim.set('ble_fault', 8)
@@ -187,15 +217,11 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertEqual((result['result'], result['prepares']), (2, 1))
         self.assertEqual(self.sim.status()['b'], 'os')
 
-    def test_an_application_the_last_try_installed_is_started_whatever_the_limit_says(self):
-        for n, (fault, cmd) in enumerate([(8, 'ble update'), (8, 'power plain'), (15, 'power plain')], 1):
+    def test_an_application_the_last_try_wrote_is_started_whatever_the_limit_says(self):
+        for n, (fault, cmd) in enumerate([(8, 'ble update'), (8, 'power plain'), (9, 'power plain')], 1):
             self.sim.set('ble_fault', fault)
-            self.assertEqual(self.command(cmd)['result'], 8 if fault == 8 else 9)
-            self.assertEqual(self.journal.read_bytes()[5:7], bytes((1 if fault == 8 else 2, n)))
-        saved = self.journal.read_bytes()
-        result = self.command('power plain')  # its greeting missed again: one start of it, no try
-        self.assertEqual((result['result'], result['prepares'], result['exits']), (9, 0, 1))
-        self.assertEqual(self.journal.read_bytes(), saved)
+            self.assertEqual(self.command(cmd)['result'], 8)
+            self.assertEqual(self.journal.read_bytes()[5:7], bytes((1, n)))
         self.sim.set('ble_fault', 0)
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares'], result['exits']), (2, 0, 1))

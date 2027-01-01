@@ -15,17 +15,22 @@ const char* message(Result r) {
     case Result::idle: return "No Bluetooth update";
     case Result::probed: return "Bluetooth mode check passed";
     case Result::verified: return "Bluetooth 1.0.2 is running";
-    case Result::media: return "Bluetooth recovery storage failed";
-    case Result::corrupt: return "Check Bluetooth recovery data";
-    case Result::exhausted: return "Bluetooth recovery stopped after three tries";
-    case Result::battery: return "Charge before Bluetooth recovery";
+    case Result::media: return "Bluetooth storage failed. Press button 4 to repair.";
+    case Result::corrupt: return "Bluetooth data is damaged. Press button 4 to repair.";
+    case Result::exhausted: return "Bluetooth repair failed. Press button 4 to try again.";
+    case Result::battery: return "Charge it, then press button 4 to repair Bluetooth.";
     case Result::peer: return "Bluetooth chip did not identify itself";
     case Result::transfer: return "Bluetooth write interrupted";
     case Result::unconfirmed: return "Bluetooth application not confirmed";
-    case Result::conflict: return "Bluetooth update already pending";
+    case Result::conflict: return "Bluetooth update not possible";
     case Result::power_cycle: return "Bluetooth: turn the OP-XY off and on";
+    case Result::broken: return "Bluetooth doesn't work. Press button 4 to repair.";
     }
     return "Bluetooth error";
+}
+bool repairable(Result r) {
+    return r == Result::media || r == Result::corrupt || r == Result::exhausted || r == Result::battery ||
+           r == Result::broken;
 }
 namespace {
 void be32(Byte* p, U32 v) {
@@ -41,7 +46,8 @@ bool same(const Byte* a, const Byte* b, U32 n) {
     return true;
 }
 
-enum Phase : Byte { writing = 1, installed = 2, complete = 3 };
+// What was being done. failed: the loader held the whole application, and it did not start.
+enum Phase : Byte { writing = 1, failed = 2, complete = 3 };
 struct Job {
     Phase phase;
     U32 spent, product;
@@ -49,8 +55,7 @@ struct Job {
 // Bytes 0..31 are canonical. Bind the checksum to the externally pinned SHA-256 too.
 // Reconstructing the record excludes other versions, future fields and inconsistent flags.
 bool record(const Job& job, const hash::Digest& pin, Record& r) {
-    if (job.spent < 1 || job.spent > attempts ||
-        (job.phase != writing && job.phase != installed && job.phase != complete))
+    if (job.spent < 1 || job.spent > attempts || (job.phase != writing && job.phase != failed && job.phase != complete))
         return false;
     Byte* p = r.bytes;
     p[0] = 'X';
@@ -80,7 +85,22 @@ bool save(Platform& io, const Job& job, const hash::Digest& pin, Byte* image) {
            got == size && same(r.bytes, check.bytes, sizeof(r.bytes)) && (!size || approved(image, pin));
 }
 
-enum class Version { unknown, original, target, empty, torn };
+// The job as it is stored. Its record alone makes it unfinished: what follows may be damaged.
+enum class Stored { none, unreadable, damaged, unfinished, done };
+Stored recall(Platform& io, const hash::Digest& pin, Byte* image, Job& job) {
+    Record r, canonical;
+    U32 size = 0;
+    const Load load = io.load(r, image, size);
+    if (load != Load::present) return load == Load::missing ? Stored::none : Stored::unreadable;
+    job.phase = Phase(r.bytes[5]);
+    job.spent = r.bytes[6];
+    if (!record(job, pin, canonical) || !same(canonical.bytes, r.bytes, sizeof(r.bytes))) return Stored::damaged;
+    if (job.phase != complete) return Stored::unfinished;
+    return size ? Stored::damaged : Stored::done;
+}
+
+// none: the loader says that it holds no application. unknown: a newer one, or a record that a power cut tore.
+enum class Version { unknown, original, target, none };
 struct Identity {
     bool loader;
     Version version;
@@ -93,12 +113,11 @@ bool equals(const Byte* p, U32 n, const char* text) {
 Version version(const Byte* p, U32 n) {
     if (equals(p, n, "1.0.1+0")) return Version::original;
     if (equals(p, n, "1.0.2+0")) return Version::target;
-    if (equals(p, n, "0.0.0+0")) return Version::empty;
-    if (equals(p, n, "65535.65535.65535+65535") || equals(p, n, "1.0.65535+65535")) return Version::torn;
+    if (equals(p, n, "0.0.0+0")) return Version::none;
+    if (equals(p, n, "65535.65535.65535+65535") || equals(p, n, "1.0.65535+65535")) return Version::none;
     return Version::unknown;
 }
-// Reject ambiguous identity, even on retries. An erased/torn record is meaningful only
-// in the loader and only during recovery of an already authorized write.
+// Reject ambiguous identity, even on retries. What a version permits is the caller's.
 bool metadata(const Frame& f, Identity& out) {
     U32 seen = 0, n = f.size;
     if (n && !f.data[n - 1]) --n;
@@ -131,48 +150,50 @@ bool metadata(const Frame& f, Identity& out) {
         seen |= bit;
         ++at;
     }
-    return (seen & 7) == 7 && (!out.loader || (seen & 8)) && out.version != Version::unknown &&
-           (out.loader || out.version == Version::original || out.version == Version::target);
+    return (seen & 7) == 7 && (!out.loader || (seen & 8));
 }
+
+// A start's end. waiting: the exit that starts the application wasn't sent.
+enum class Start { waiting, failed, running };
+
+constexpr U32 answer_ms = 1000; // a full queue of old frames comes before the answer
+constexpr U32 greeting_ms = 2500;
 
 struct Session {
     Platform& io;
     Byte seq;
     bool heard; // the last query had an answer, whatever it said
+    bool transfer; // from prepare on: a greeting means that the chip restarted
     bool send(Frame& f, bool reply) {
         Wire wire;
         f.route = reply ? Byte(0x83 + ((seq & 3) << 4)) : 0x13;
         f.sequence = seq++;
         return encode(f, wire) && io.send(wire);
     }
-    bool greet(Byte flag, U32 timeout) {
-        Wire wire;
+    // The next frame that decodes. Limited by time, never by count: up to 128 frames can be queued, the first damaged
+    // when the chip's buffer wrapped.
+    bool next(Frame& f, U32 start, U32 timeout) {
+        for (;;) {
+            Wire wire;
+            const U32 elapsed = io.now_ms() - start;
+            if (elapsed >= timeout || !io.receive(wire, timeout - elapsed)) return false;
+            if (decode(wire, f)) return true;
+        }
+    }
+    bool greet(Byte flag) {
         Frame f;
         const U32 start = io.now_ms();
-        for (U32 i = 0; i < 32; ++i) {
-            const U32 elapsed = io.now_ms() - start;
-            if (elapsed >= timeout || !io.receive(wire, timeout - elapsed) || io.now_ms() - start >= timeout ||
-                !decode(wire, f))
-                return false;
-            if (f.route == 0x32 && f.type == 3) continue; // startup log
-            return f.route == 0x31 && f.type == 5 && f.size && f.data[0] == flag;
-        }
+        while (next(f, start, greeting_ms))
+            if (f.route == 0x31 && f.type == 5 && f.size && f.data[0] == flag) return true;
         return false;
     }
+    // Skips logs, greetings and answers to other requests. Never answers them.
     bool exchange(Frame& f, Frame& reply, U32 timeout, bool allow_busy = false) {
         if (!send(f, true)) return false;
         const U32 start = io.now_ms();
-        for (U32 i = 0; i < 32; ++i) {
-            Wire wire;
-            const U32 elapsed = io.now_ms() - start;
-            if (elapsed >= timeout || !io.receive(wire, timeout - elapsed) || io.now_ms() - start >= timeout ||
-                !decode(wire, reply))
-                return false;
-            // The loader logs at startup and greets even while we are asking for metadata.
-            // Never answer that traffic. A reboot during a write aborts the exchange.
-            if (reply.type == 3 && reply.route == 0x32) continue;
-            if (f.type == 9 && reply.route == 0x31 && reply.type == 5) continue;
-            if (reply.route != Byte(0x30 + (f.route >> 4)) || reply.type != f.type + 1 || !reply.size) return false;
+        while (next(reply, start, timeout)) {
+            if (transfer && reply.route == 0x31 && reply.type == 5) return false;
+            if (reply.route != Byte(0x30 + (f.route >> 4)) || reply.type != f.type + 1 || !reply.size) continue;
             if (!allow_busy || reply.data[0] != 0x92) return true;
         }
         return false;
@@ -181,7 +202,7 @@ struct Session {
         Frame f, r;
         f.type = 9;
         f.size = 0;
-        heard = exchange(f, r, 100);
+        heard = exchange(f, r, answer_ms);
         return heard && metadata(r, peer);
     }
     bool ack(Frame& f, U32 timeout, bool busy = false) {
@@ -195,21 +216,25 @@ struct Session {
         f.data[0] = op;
         return send(f, false);
     }
-    bool enter(const Identity& peer) {
-        if (!peer.loader) {
+    // From either mode to the loader outside a session: only there it greets. Only it knows what the flash holds.
+    bool loader(Identity& peer) {
+        const bool application = !peer.loader;
+        if (application) {
             Frame f;
             f.type = 13;
             f.size = 1;
             f.data[0] = 0xee;
-            if (!ack(f, 100)) return false;
+            if (!ack(f, answer_ms)) return false;
         }
-        if (!greet(0xbb, 2500)) return false;
-        Identity current = {};
-        if (!info(current) || !current.loader || current.version != peer.version) return false;
-        // The chip answers this one only after the command above: a greeting sent before the session opened is read here,
-        // not by prepare, which erases.
-        return command(0xee) && info(current) && current.loader && current.version == peer.version;
+        return greet(0xbb) && (!application || (info(peer) && peer.loader));
     }
+    bool holds(Version expected) {
+        Identity peer = {};
+        return info(peer) && peer.loader && peer.version == expected;
+    }
+    // The chip answers the query only after the command: a greeting sent before the session opened is read here, not by
+    // prepare, which erases.
+    bool open(Version expected) { return command(0xee) && holds(expected); }
     bool program(U32 product, const Byte* image) {
         Frame f = {};
         f.type = 13;
@@ -218,7 +243,9 @@ struct Session {
         target_version(f.data + 1);
         f.data[9] = 0xb0; // application, never a bootloader slot
         be32(f.data + 10, product);
-        if (io.marker() != pending || !io.powered() || !ack(f, 5000, true)) return false;
+        if (io.marker() != pending || !io.powered()) return false;
+        transfer = true;
+        if (!ack(f, 5000, true)) return false;
         const U32 check = crc16(image, image_bytes);
         f.data[0] = 3;
         f.size = 65;
@@ -243,95 +270,81 @@ struct Session {
         return io.marker() == pending && ack(f, 5000, true);
     }
     // Within a session exit resets to the loader. Outside it, exit jumps into the app
-    // unconditionally. Neither path may run after an ambiguous prepare or finish.
-    bool launch(Version expected, bool in_session) {
-        if (in_session && !command(0x18)) return false;
-        if (!greet(0xbb, 2500)) return false;
+    // unconditionally. Each follows the loader's own answer that it holds that version.
+    Start launch(Version expected, bool in_session) {
+        if (in_session && (!holds(expected) || !command(0x18))) return Start::waiting;
+        transfer = false;
+        if (in_session && !greet(0xbb)) return Start::waiting;
+        if (!holds(expected) || !command(0x18)) return Start::waiting;
         Identity peer = {};
-        if (!info(peer) || !peer.loader || peer.version != expected) return false;
-        if (!command(0x18) || !greet(0xaa, 2500)) return false;
-        return info(peer) && !peer.loader && peer.version == expected;
+        const bool runs = greet(0xaa) && info(peer) && !peer.loader && peer.version == expected;
+        return runs ? Start::running : Start::failed;
     }
 };
+// Every completion, and every start of the new application, goes through here.
+Result finish(Platform& io, Session& link, Job& job, const hash::Digest& pin, Byte* image, bool in_session) {
+    const Start start = link.launch(Version::target, in_session);
+    if (start == Start::waiting) return Result::unconfirmed;
+    job.phase = start == Start::running ? complete : failed; // failed: the next start writes again
+    if (!save(io, job, pin, image)) return Result::media;
+    if (start == Start::failed) return Result::unconfirmed;
+    io.mark(0);
+    return io.marker() == 0 ? Result::verified : Result::conflict;
+}
 }
 
 Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& pin, U32 revision) {
     if (!image || revision > 999 || io.marker() != 0) return Result::conflict;
+    if (task == Task::update && (size != image_bytes || !approved(image, pin))) return Result::corrupt;
     const U32 product = 0x84000u | revision;
     Job job = {writing, 0, product};
-    Record stored, canonical;
-    U32 bytes = 0;
-    const Load load = io.load(stored, image, bytes);
-    if (load == Load::failed) return Result::media;
-    if (load == Load::present) {
-        job.phase = Phase(stored.bytes[5]);
-        job.spent = stored.bytes[6];
-        if (!record(job, pin, canonical) || !same(canonical.bytes, stored.bytes, sizeof(stored.bytes)) ||
-            bytes != (job.phase == complete ? 0 : image_bytes))
-            return Result::corrupt;
-    }
-    const bool resume = load == Load::present && job.phase != complete;
-    if (!resume && task == Task::startup) return Result::idle;
-    if (resume && task != Task::startup) return Result::conflict;
-    if (task == Task::update || resume) {
-        if ((!resume && size != image_bytes) || !approved(image, pin)) return Result::corrupt;
-    }
-    if (resume) {
+    const Stored stored = recall(io, pin, task == Task::startup ? image : nullptr, job);
+    const bool unfinished = stored == Stored::unfinished;
+    if (task == Task::probe && stored != Stored::none && stored != Stored::done) return Result::conflict;
+    if (unfinished) {
         io.mark(pending);
         if (io.marker() != pending) return Result::conflict;
         io.show("Finishing Bluetooth update...");
     }
-    if (!io.powered()) return Result::battery;
-    Session link = {io, 0, false};
+    const bool asks = task == Task::startup && !unfinished; // a query changes nothing and needs no power
+    if (!asks && !io.powered()) return Result::battery;
+
+    Session link = {io, 0, false, false};
     Identity peer = {};
-    // Queries change nothing, so nothing is spent yet. A chip left in an update session by a Blackfin restart sends no
-    // greetings, and only a power cycle ends the session.
     const bool known = link.info(peer);
-    const bool running = known && !peer.loader && peer.version == Version::target;
-    const bool spent = job.phase == writing && job.spent == attempts;
-    // Prepare erases the version record before any page and only finish writes it: a loader that answers 1.0.2 holds the
-    // whole application, and only its start is left.
-    const bool holds = known && peer.loader && peer.version == Version::target;
-    // The limit counts tries that erase. Past it only an answer that needs no erase goes on.
-    if (spent && !running && !holds) return Result::exhausted;
+    if (asks) {
+        if (known && peer.loader && peer.version == Version::none) return Result::broken;
+        if (stored == Stored::unreadable) return Result::media;
+        return stored == Stored::damaged ? Result::corrupt : Result::idle;
+    }
     if (!known) return link.heard ? Result::peer : Result::power_cycle;
-    if (peer.loader && !link.greet(0xbb, 2500)) return Result::power_cycle;
+    // Only an unfinished update explains a version nobody knows. Without one it may be a newer application.
+    if (!unfinished && peer.version == Version::unknown) return Result::conflict;
+    // A chip left in an update session by a Blackfin restart sends no greetings.
+    if (!link.loader(peer)) return Result::power_cycle;
+    if (!unfinished && peer.version == Version::unknown) return Result::conflict;
     if (task == Task::probe) {
-        if (peer.version != Version::original && peer.version != Version::target) return Result::peer;
-        if (!link.enter(peer)) return Result::peer;
-        return link.launch(peer.version, true) ? Result::probed : Result::unconfirmed;
+        if (peer.version == Version::none) return Result::peer;
+        if (!link.open(peer.version)) return Result::peer;
+        return link.launch(peer.version, true) == Start::running ? Result::probed : Result::unconfirmed;
     }
-    if (!resume) {
-        if (peer.version != Version::original || load == Load::present) return Result::conflict;
+    if (task == Task::update) job.spent = 0;
+    else {
+        // Prepare erases the version record before any page and only finish writes it: a loader that answers 1.0.2 holds
+        // the whole application, and only its start is left. Once that has failed, it is written again.
+        if (peer.version == Version::target && job.phase != failed) return finish(io, link, job, pin, image, false);
+        if (job.spent == attempts) return Result::exhausted;
+        if (!approved(image, pin)) return Result::corrupt;
     }
-    if (spent && holds) {
-        job.phase = installed;
-        if (!save(io, job, pin, image)) return Result::media;
-    }
-    if (job.phase == writing && !running) {
-        // Reserve the whole attempt before the first command that changes the chip: a reset from here on costs a try.
-        ++job.spent;
-        if (!save(io, job, pin, image)) return Result::media;
-    }
-    if (!resume) {
-        io.mark(pending);
-        if (io.marker() != pending) return Result::conflict;
-        io.show("Updating Bluetooth...");
-    }
-    bool session = false;
-    if (job.phase == writing && !running) {
-        if (!link.enter(peer)) return Result::peer;
-        if (!link.program(product, image)) return Result::transfer;
-        Identity check = {};
-        if (!link.info(check) || !check.loader || check.version != Version::target) return Result::unconfirmed;
-        job.phase = installed;
-        if (!save(io, job, pin, image)) return Result::media;
-        session = true;
-    }
-    if (!running && !link.launch(Version::target, session)) return Result::unconfirmed;
-    job.phase = complete;
+    // Reserve the whole try before the first command that changes the chip's flash: a reset from here on costs one.
+    job.phase = writing;
+    ++job.spent;
     if (!save(io, job, pin, image)) return Result::media;
-    io.mark(0);
-    return io.marker() == 0 ? Result::verified : Result::conflict;
+    io.mark(pending);
+    if (io.marker() != pending) return Result::conflict;
+    if (!unfinished) io.show("Updating Bluetooth...");
+    if (!link.open(peer.version)) return Result::peer;
+    if (!link.program(product, image)) return Result::transfer;
+    return finish(io, link, job, pin, image, true);
 }
 }}
