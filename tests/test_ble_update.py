@@ -159,3 +159,23 @@ class BluetoothTest(T.Driver, unittest.TestCase):
         self.chip.write_bytes(corrupted)
         self.assertEqual(self.command('power plain')['result'], 4)
         self.assertTrue(self.sim.status()['listening'])
+
+    def test_only_a_power_cycle_ends_the_session_and_waiting_for_it_costs_no_try(self):
+        self.sim.set('ble_fault', 8)
+        self.assertEqual(self.command('ble update')['result'], 8)
+        self.sim.set('ble_fault', 0)
+        saved, chip = self.journal.read_bytes(), self.chip.read_bytes()
+        for _ in range(4):  # more than the tries there are
+            boots = self.sim.status()['b_boots']
+            for cpu in 'ab':
+                self.assertTrue(self.sim.control(f'reset {cpu}')['ok'])
+            self.sim.advance(4500)
+            self.assertEqual(self.sim.status()['b_boots'], boots + 1)
+            result = self.sim.control('ble status')
+            self.assertEqual((result['result'], result['prepares'], result['exits']), (11, 0, 0))
+            self.assertEqual((self.journal.read_bytes(), self.chip.read_bytes()), (saved, chip))
+            self.assertTrue(self.sim.status()['listening'])
+        self.assertIn('Bluetooth: turn the OP-XY off and on', (self.dir / 'log.txt').read_text())
+        result = self.command('power plain')
+        self.assertEqual((result['result'], result['prepares']), (2, 1))
+        self.assertEqual(self.sim.status()['b'], 'os')

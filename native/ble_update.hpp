@@ -12,7 +12,20 @@ namespace xyf_core { namespace ble {
 constexpr U32 image_bytes = 244816, chunk_bytes = 248, attempts = 3;
 constexpr U32 pending = 0xab0d;
 enum class Task { startup, probe, update };
-enum class Result { idle, probed, verified, media, corrupt, exhausted, battery, peer, transfer, unconfirmed, conflict };
+enum class Result {
+    idle,
+    probed,
+    verified,
+    media,
+    corrupt,
+    exhausted,
+    battery,
+    peer,
+    transfer,
+    unconfirmed,
+    conflict,
+    power_cycle
+};
 const char* message(Result r);
 
 // One atomic file. A live record is followed by exactly image_bytes, a completed receipt has no tail.

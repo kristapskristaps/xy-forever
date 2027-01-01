@@ -23,6 +23,7 @@ const char* message(Result r) {
     case Result::transfer: return "Bluetooth write interrupted";
     case Result::unconfirmed: return "Bluetooth application not confirmed";
     case Result::conflict: return "Bluetooth update already pending";
+    case Result::power_cycle: return "Bluetooth: turn the OP-XY off and on";
     }
     return "Bluetooth error";
 }
@@ -137,6 +138,7 @@ bool metadata(const Frame& f, Identity& out) {
 struct Session {
     Platform& io;
     Byte seq;
+    bool heard; // the last query had an answer, whatever it said
     bool send(Frame& f, bool reply) {
         Wire wire;
         f.route = reply ? Byte(0x83 + ((seq & 3) << 4)) : 0x13;
@@ -179,7 +181,8 @@ struct Session {
         Frame f, r;
         f.type = 9;
         f.size = 0;
-        return exchange(f, r, 100) && metadata(r, peer);
+        heard = exchange(f, r, 100);
+        return heard && metadata(r, peer);
     }
     bool ack(Frame& f, U32 timeout, bool busy = false) {
         Frame r;
@@ -278,14 +281,12 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
         io.show("Finishing Bluetooth update...");
     }
     if (!io.powered()) return Result::battery;
-    Session link = {io, 0};
+    Session link = {io, 0, false};
     Identity peer = {};
-    if (resume) {
-        // Reserve the whole attempt first. Even a reset before the first query costs a try.
-        ++job.spent;
-        if (!save(io, job, pin, image)) return Result::media;
-    }
-    if (!link.info(peer)) return Result::peer;
+    // Queries change nothing, so nothing is spent yet. A chip left in an update session by a Blackfin restart sends no
+    // greetings, and only a power cycle ends the session.
+    if (!link.info(peer)) return link.heard ? Result::peer : Result::power_cycle;
+    if (peer.loader && !link.greet(0xbb, 2500)) return Result::power_cycle;
     if (task == Task::probe) {
         if (peer.version != Version::original && peer.version != Version::target) return Result::peer;
         if (!link.enter(peer)) return Result::peer;
@@ -295,13 +296,18 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     }
     if (!resume) {
         if (peer.version != Version::original || load == Load::present) return Result::conflict;
-        job.spent = 1;
+    }
+    const bool running = !peer.loader && peer.version == Version::target;
+    if (!running) {
+        // Reserve the whole attempt before the first command that changes the chip: a reset from here on costs a try.
+        ++job.spent;
         if (!save(io, job, pin, image)) return Result::media;
+    }
+    if (!resume) {
         io.mark(pending);
         if (io.marker() != pending) return Result::conflict;
         io.show("Updating Bluetooth...");
     }
-    const bool running = !peer.loader && peer.version == Version::target;
     bool session = false;
     if (job.phase == writing && !running) {
         if (!link.enter(peer)) return Result::peer;

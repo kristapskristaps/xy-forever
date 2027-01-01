@@ -22,6 +22,19 @@ struct Rig : Model {
         assert(!unsafe);
         return result;
     }
+    // Only the Blackfin restarted: an open session ends nowhere but at a power cycle, and waiting for that costs nothing.
+    void kept_running(Chip kept) {
+        const Bytes journal = media.journal, flash = media.flash;
+        const bool session = kept.session;
+        Rig after(media, image, pin, &kept);
+        const Result result = after.boot();
+        if (!session) {
+            assert(result == Result::verified);
+            return after.confirmed();
+        }
+        assert(result == Result::power_cycle && !after.changes && !after.writes && after.flag == pending);
+        assert(media.journal == journal && media.flash == flash);
+    }
     void confirmed() {
         assert(chip.application && updated() && flag == 0 && media.journal.size() == sizeof(Record));
         assert(!std::memcmp(media.flash.data() + 16, image.data(), image_bytes));
@@ -32,7 +45,7 @@ struct Rig : Model {
 
 struct Sweep : Rig {
     bool full;
-    unsigned cuts = 0;
+    unsigned cuts = 0, restarts = 0;
     std::map<std::string, unsigned> coverage;
     Sweep(Media& m, const Bytes& bytes, const hash::Digest& digest, bool all) : Rig(m, bytes, digest), full(all) {}
     void point(const char* name, U32 number) override {
@@ -52,6 +65,13 @@ struct Sweep : Rig {
             // After a confirmed finish, a reset must never erase the application again.
             assert(after.prepares == (media.journal[5] == 1 ? 1u : 0u));
             after.confirmed();
+            // The moments the chip waits for the Blackfin, not inside one of its own steps.
+            for (const char* rest : {"read", "save", "sync", "publish", "marker", "ack", "reply", "loader_greeting"})
+                if (!std::strcmp(name, rest)) {
+                    Media same = media;
+                    Rig(same, image, pin).kept_running(chip);
+                    ++restarts;
+                }
         }
     }
 };
@@ -68,7 +88,9 @@ void sweep(const Bytes& image, const hash::Digest& pin, bool all) {
     for (const char* stage :
          {"marker", "session", "prepare", "invalid", "header", "finish", "exit", "jump", "app_greeting", "clear"})
         assert(transfer.coverage[stage] == 1);
-    std::printf("%u cut snapshots checked (%s), source events:\n", transfer.cuts, all ? "full" : "sample");
+    assert(transfer.restarts > 20);
+    std::printf("%u cut and %u restart snapshots checked (%s), source events:\n", transfer.cuts, transfer.restarts,
+                all ? "full" : "sample");
     for (auto& pair : transfer.coverage) std::printf("  %s %u\n", pair.first.c_str(), pair.second);
 }
 
@@ -105,6 +127,8 @@ void faults(const Bytes& image, const hash::Digest& pin) {
             continue;
         }
         assert(media.journal.size() == sizeof(Record) + image_bytes);
+        Media same = media;
+        Rig(same, image, pin).kept_running(bad.chip);
         Rig retry(media, image, pin);
         assert(retry.boot() == Result::verified);
         retry.confirmed();
@@ -134,6 +158,13 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     Rig no_power(media, image, pin);
     no_power.power = false;
     assert(no_power.boot() == Result::battery && !no_power.commands && !no_power.writes);
+    // An answer that is none, or another chip's, costs no try either.
+    for (Fault f : {Fault::silence, Fault::bad_crc, Fault::foreign, Fault::wrong_loader}) {
+        Rig deaf(media, image, pin);
+        deaf.fault = f;
+        const bool answers = f == Fault::foreign || f == Fault::wrong_loader;
+        assert(deaf.boot() == (answers ? Result::peer : Result::power_cycle) && !deaf.changes && !deaf.writes);
+    }
     for (U32 n = 2; n <= attempts; ++n) {
         Rig retry(media, image, pin);
         retry.fault = Fault::lost_chunk;
