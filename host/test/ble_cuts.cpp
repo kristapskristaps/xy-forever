@@ -177,12 +177,12 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     }
 }
 
-// The journal and chip as the last try leaves them, ended by fault f.
-Media last_try(const Bytes& image, const hash::Digest& pin, Fault f) {
+// The journal and chip after this many tries, the last one ended by fault f.
+Media tries(const Bytes& image, const hash::Digest& pin, U32 count, Fault f) {
     Media media;
-    for (U32 n = 1; n <= attempts; ++n) {
+    for (U32 n = 1; n <= count; ++n) {
         Rig turn(media, image, pin);
-        turn.fault = n == attempts ? f : Fault::lost_chunk;
+        turn.fault = n == count ? f : Fault::lost_chunk;
         assert(turn.boot(n == 1 ? Task::update : Task::startup) != Result::verified);
         assert(media.journal[6] == n);
     }
@@ -191,7 +191,7 @@ Media last_try(const Bytes& image, const hash::Digest& pin, Fault f) {
 
 // The limit counts the tries that erase, never what only asks the chip or starts its application.
 void limit(const Bytes& image, const hash::Digest& pin) {
-    Media installed = last_try(image, pin, Fault::no_runtime);
+    Media installed = tries(image, pin, attempts, Fault::no_runtime);
     assert(installed.journal[5] == 2);
     const Bytes saved = installed.journal;
     for (int i = 0; i < 5; ++i) {
@@ -205,7 +205,7 @@ void limit(const Bytes& image, const hash::Digest& pin) {
     greets.confirmed();
 
     // The chip answers, running 1.0.2: done, whatever the journal had seen of it.
-    Media finished = last_try(image, pin, Fault::lost_finish);
+    Media finished = tries(image, pin, attempts, Fault::lost_finish);
     assert(finished.journal[5] == 1);
     Chip runs = {};
     runs.application = true;
@@ -213,8 +213,45 @@ void limit(const Bytes& image, const hash::Digest& pin) {
     assert(running.boot() == Result::verified && !running.changes);
     running.confirmed();
 
+    // Its loader holds 1.0.2, so the last try reached its finish: only the start is left. The record is torn until then.
+    struct Ends : Rig {
+        U32 at;
+        bool ended = false;
+        Media left;
+        Ends(Media& m, const Bytes& bytes, const hash::Digest& digest, U32 n) : Rig(m, bytes, digest), at(n) {}
+        void point(const char* name, U32 number) override {
+            if (ended || std::strcmp(name, "record") || number != at) return;
+            ended = true;
+            left = media;
+        }
+    };
+    for (U32 bytes : {4u, 8u, 12u, 16u}) {
+        Media media = tries(image, pin, attempts - 1, Fault::lost_chunk);
+        Ends last(media, image, pin, bytes);
+        assert(last.boot() == Result::verified && last.ended && last.left.journal[5] == 1 && last.left.journal[6] == 3);
+        Rig next(last.left, image, pin);
+        const Result result = next.boot();
+        assert(!next.prepares);
+        if (bytes < 12) {
+            assert(result == Result::exhausted && !next.changes && !next.writes);
+            continue;
+        }
+        assert(result == Result::verified && next.exits == 1);
+        next.confirmed();
+    }
+    Media held = tries(image, pin, attempts, Fault::lost_finish);
+    Chip open = {};
+    open.session = true;
+    Rig waits(held, image, pin, &open);
+    assert(waits.boot() == Result::power_cycle && !waits.changes && !waits.writes);
+    Rig starts(held, image, pin);
+    starts.fault = Fault::no_runtime;
+    assert(starts.boot() == Result::unconfirmed && !starts.prepares && held.journal[5] == 2 && held.journal[6] == 3);
+    Rig again(held, image, pin);
+    assert(again.boot() == Result::verified && !again.prepares);
+    again.confirmed();
     for (Fault f : {Fault::silence, Fault::bad_crc, Fault::foreign, Fault::wrong_loader}) {
-        Media unknown = last_try(image, pin, Fault::lost_chunk);
+        Media unknown = tries(image, pin, attempts, Fault::lost_chunk);
         Rig stopped(unknown, image, pin);
         stopped.fault = f;
         assert(stopped.boot() == Result::exhausted && !stopped.changes && !stopped.writes);

@@ -286,8 +286,12 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     // greetings, and only a power cycle ends the session.
     const bool known = link.info(peer);
     const bool running = known && !peer.loader && peer.version == Version::target;
+    const bool spent = job.phase == writing && job.spent == attempts;
+    // Prepare erases the version record before any page and only finish writes it: a loader that answers 1.0.2 holds the
+    // whole application, and only its start is left.
+    const bool holds = known && peer.loader && peer.version == Version::target;
     // The limit counts tries that erase. Past it only an answer that needs no erase goes on.
-    if (job.phase == writing && job.spent == attempts && !running) return Result::exhausted;
+    if (spent && !running && !holds) return Result::exhausted;
     if (!known) return link.heard ? Result::peer : Result::power_cycle;
     if (peer.loader && !link.greet(0xbb, 2500)) return Result::power_cycle;
     if (task == Task::probe) {
@@ -299,6 +303,10 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     }
     if (!resume) {
         if (peer.version != Version::original || load == Load::present) return Result::conflict;
+    }
+    if (spent && holds) {
+        job.phase = installed;
+        if (!save(io, job, pin, image)) return Result::media;
     }
     if (job.phase == writing && !running) {
         // Reserve the whole attempt before the first command that changes the chip: a reset from here on costs a try.
