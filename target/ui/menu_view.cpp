@@ -369,7 +369,8 @@ void draw_mods(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome* c
     }
     Text detail;
     if (t && t->files) detail.add(open_xy::count_on(*t)).add(" of ").add(open_xy::count(*t)).add(" on");
-    ui::head(fb, "mods", guide ? "push knob 3: how to use" : detail.text, false, chrome, s.shift_held);
+    if (guide) detail.add("  ").add(ui::middle_dot).add("  push knob 3 for help");
+    ui::head(fb, "mods", detail.text, false, chrome, s.shift_held);
     if (!t || !t->files) {
         if (t) ui::empty_page(fb, ui::picture_mods, "no mods yet", "Install them from", ui::mods_website, boxed != 0);
         return labels(fb, s, 0, 0, 0, 0);
