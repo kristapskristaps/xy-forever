@@ -198,8 +198,8 @@ U32 write_staged(const uint8_t* payload, U32 length, bool uninstall, const uint8
     result.install_written = result.install_ms = 0;
     result.verify_partition = result.verify_sectors = result.verify_mismatch = 0;
 #if defined(XYF_SIM)
-    // Every write of the boot partition passes here: only XY Forever resumes an unfinished Bluetooth update.
-    if (uninstall && ::xyf_sim::ble_blocked()) return result.install_status = P::s_refused;
+    // No way to prove that a replacement understands this job, even if it is an XY Forever image.
+    if (::xyf_sim::ble_blocked()) return result.install_status = P::s_refused;
 #endif
     log_open = 1;                                   // step lines and the writer's log go to the host
     if (length != 32 || !result.put_ok) code = P::s_state;

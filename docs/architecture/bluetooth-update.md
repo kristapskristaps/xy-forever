@@ -58,8 +58,8 @@ another version can be a torn one. A damaged record alone could have been either
 
 Any result but idle, mode check passed and verified keeps the menu open. No key or USB request starts an OS, restarts
 into it or uninstalls. The last gates are the boot loop (`file_boot_b_menu.ipp`) and the boot partition's only writer
-(`write_staged`). Installing an XY Forever build over USB and restarting into the menu work. The job stays, and the
-new build resumes it.
+(`write_staged`). A replacement build could predate recovery. Install and hand-over are blocked too. Restarting into
+the same menu keeps the job and resumes it.
 
 ## Limits for review
 

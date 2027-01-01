@@ -135,6 +135,9 @@ void choose_default() {
 }
 uint32_t clock_ms() { return now(); }
 bool hand_over_ready() {
+#if defined(XYF_SIM)
+    if (xyf_sim::ble_blocked()) return false;
+#endif
     U32 reason = ho::ready();
     if (!reason) reason = b_session && !b_lost && fetch_wait() ? b_check(*b_session, ho::item_check) : U32(ho::r_link);
     if (b_lost) reason = ho::r_link;

@@ -585,8 +585,7 @@ static const Command* command(uint8_t type) {
     return nullptr;
 }
 #if defined(XYF_SIM)
-// An unfinished Bluetooth update: nothing a host sends starts an OS or takes XY Forever off. Installing an XY Forever
-// build and the restart into its menu still run, so a fixed one can finish the update.
+// While blocked only a restart into this menu is safe. write_staged refuses both install and uninstall.
 static bool ble_refuses(U32 type, const uint8_t* payload, U32 length) {
     if (!xyf_sim::ble_blocked()) return false;
     if (type == P::t_reboot) return length == 4 && P::get32(payload) == reboot_os;

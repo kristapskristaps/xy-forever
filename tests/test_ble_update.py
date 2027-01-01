@@ -224,13 +224,14 @@ class BluetoothTest(Board, unittest.TestCase):
         self.assertEqual(self.command('ble update')['result'], 8)
         self.sim.set('ble_fault', 0)
         boots = self.sim.status()['b_boots']
-        for cpu in 'ab':
-            self.assertTrue(self.sim.control(f'reset {cpu}')['ok'])
-        self.sim.advance(8000)
+        dev = self.connect(startup_ready=True)
+        self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 2))[0], 0)
+        dev.t.close()
+        self.sim.until(lambda: self.sim.status()['b_boots'] > boots and self.sim.status()['listening'])
         self.assertEqual(self.sim.status()['b_boots'], boots + 1)
         result = self.sim.control('ble status')
         self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
-        self.assertEqual(self.sim.status()['b'], 'os')
+        self.assertTrue(self.sim.status()['listening'])
 
     def test_waiting_for_a_power_cycle_costs_no_try(self):
         self.sim.set('ble_fault', 8)
@@ -262,40 +263,20 @@ class BluetoothTest(Board, unittest.TestCase):
 @pytest.mark.gate
 @unittest.skipIf(U.UNAVAILABLE, U.UNAVAILABLE)
 class BlockedInstallTest(Board, unittest.TestCase):
-    """A fixed XY Forever goes in over USB, as the web app and xyf-host install it, and resumes the update."""
+    """Even a genuine build can predate Bluetooth recovery. Keep the current repair menu."""
 
-    restarted = T.SimulatorTest.restarted
-    wait = T.SimulatorTest.wait
     otp = W.OTP
 
-    def test_a_new_build_is_installed_and_resumes_the_job(self):
-        data = (verified_build(self) / 'candidate.ldr').read_bytes()
-        digest = hashlib.sha256(data).digest()
+    def test_install_cannot_drop_the_boot_block(self):
         self.sim.set('ble_fault', 8)
         self.assertEqual(self.command('ble update')['result'], 8)
-        self.sim.set('ble_fault', 0)
         dev = self.connect(startup_ready=True)
-        stock = sim.STOCK_OS.read_bytes()
-        self.assertEqual(dev.stage(stock), 0)
-        self.assertEqual(dev.install(hashlib.sha256(stock).digest())[:2], (P.ids.S_IMAGE, 0))
-        self.assertEqual(self.sim.status()['boot_writes'], 0)
-        self.assertEqual(dev.stage(data), 0)
-        self.assertEqual(dev.install(digest), (0, len(data), 1, len(data) // 512 + 1))
-        self.assertEqual(self.sim.control('partition')['sha256'], digest.hex())
+        for data in (sim.STOCK_OS.read_bytes(), (verified_build(self) / 'candidate.ldr').read_bytes()):
+            self.assertEqual(dev.stage(data), 0)
+            self.assertEqual(dev.install(hashlib.sha256(data).digest())[:2], (P.ids.S_REFUSED, 0))
+            self.assertEqual(self.sim.status()['boot_writes'], 0)
         self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 1))[0], P.ids.S_REFUSED)
-        boots = self.sim.status()['b_boots']
-        self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 2))[0], 0)
         dev.t.close()
-        self.restarted(boots)
-        # The restart left the chip in its session: the new build ends it and finishes the update.
-        dev = self.connect(startup_ready=True)
-        self.assertIn('menu: line: XY Forever installed.', (self.dir / 'log.txt').read_text())
-        result = self.sim.control('ble status')
-        self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
-        self.assertEqual(len(self.journal.read_bytes()), 64)
-        self.assertEqual(self.command('power plain')['result'], 0)
-        self.assertEqual(self.sim.status()['b'], 'os')
-        self.assertEqual(self.sim.control('partition')['sha256'], digest.hex())
 
 
 @pytest.mark.gate
