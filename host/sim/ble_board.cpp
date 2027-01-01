@@ -55,10 +55,12 @@ bool publish(const std::string& path, const Bytes& data, Model* observer = nullp
     return close(fd) == 0 && ok;
 }
 
+static_assert(sizeof(Chip) <= sizeof(Shared::ble_chip) && alignof(Chip) <= 4 && std::is_trivially_copyable<Chip>::value,
+              "the chip's RAM in the board's shared memory");
 struct Board : Model {
     std::string job, chip;
     explicit Board(Media& storage, const std::string& path)
-        : Model(storage), job(path + ".ble-job"), chip(path + ".ble-chip") {}
+        : Model(storage, reinterpret_cast<Chip*>(shared->ble_chip)), job(path + ".ble-job"), chip(path + ".ble-chip") {}
     bool powered() override {
         return Model::powered() && !shared->battery_silent && !shared->battery_supplies &&
                shared->battery_percent >= 30 && shared->battery_limit_ma >= 500 && shared->battery_ma >= 0;
@@ -167,6 +169,8 @@ void ble_startup() {
     Board board(media, path);
     const Result result = start(board, action);
     if (board.unsafe) crash("unsafe simulated Bluetooth command");
+    // The pages written stay on the chip whatever restarts next (a cut stores them itself).
+    if (board.chunks && !board.persist_flash()) crash("could not preserve Nordic flash");
     shared->ble_prepares = board.prepares;
     shared->ble_chunks = board.chunks;
     shared->ble_exits = board.exits;

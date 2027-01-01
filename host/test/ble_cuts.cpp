@@ -13,7 +13,8 @@ namespace {
 struct Rig : Model {
     const Bytes& image;
     const hash::Digest& pin;
-    Rig(Media& m, const Bytes& bytes, const hash::Digest& digest) : Model(m), image(bytes), pin(digest) {}
+    Rig(Media& m, const Bytes& bytes, const hash::Digest& digest, Chip* kept = nullptr)
+        : Model(m, kept), image(bytes), pin(digest) {}
     Result boot(Task task = Task::startup) {
         Bytes scratch(image_bytes, 0);
         if (task == Task::update) scratch = image;
@@ -22,7 +23,7 @@ struct Rig : Model {
         return result;
     }
     void confirmed() {
-        assert(application && updated() && flag == 0 && media.journal.size() == sizeof(Record));
+        assert(chip.application && updated() && flag == 0 && media.journal.size() == sizeof(Record));
         assert(!std::memcmp(media.flash.data() + 16, image.data(), image_bytes));
         Rig next(media, image, pin);
         assert(next.boot() == Result::idle && !next.commands && !next.writes);
@@ -44,7 +45,7 @@ struct Sweep : Rig {
         if (media.journal.empty()) {
             assert(result == Result::idle && after.valid() && !after.updated() && !after.commands && !prepares);
         } else if (media.journal.size() == sizeof(Record)) {
-            assert(result == Result::idle && application && after.updated() && !after.commands);
+            assert(result == Result::idle && chip.application && after.updated() && !after.commands);
         } else {
             if (result != Result::verified) std::fprintf(stderr, "cut %s %u: %s\n", name, number, message(result));
             assert(result == Result::verified && after.screen == "Finishing Bluetooth update...");
@@ -76,11 +77,11 @@ void faults(const Bytes& image, const hash::Digest& pin) {
     for (bool running : {false, true}) {
         Media media;
         Rig probe(media, image, pin);
-        probe.application = running;
-        assert(probe.boot(Task::probe) == Result::probed && probe.application && probe.exits == 2);
+        probe.chip.application = running;
+        assert(probe.boot(Task::probe) == Result::probed && probe.chip.application && probe.exits == 2);
         assert(!probe.prepares && !probe.writes && media.flash == baseline.flash && media.journal.empty());
         Rig start(media, image, pin);
-        start.application = running;
+        start.chip.application = running;
         start.fault = Fault::busy;
         start.millis = 0xfffffffeu;
         assert(start.boot(Task::update) == Result::verified && start.chunks == 988);

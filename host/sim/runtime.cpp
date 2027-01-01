@@ -393,6 +393,7 @@ void power_cycle(bool play, const char* why, bool keep_sdram = false) {
         shared->in_bootloader[k] = 0;
         reset_ms[k] = -1;
     }
+    memset(shared->ble_chip, 0, sizeof(shared->ble_chip));
     shared->b_waits_a = 0;
     shared->b_gate = 0;
     shared->play = play ? 1 : 0;

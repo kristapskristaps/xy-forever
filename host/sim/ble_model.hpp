@@ -18,6 +18,14 @@ struct Media {
     Bytes flash;
     Media();
 };
+// The Nordic's RAM. Only its own power-on clears it: a Blackfin restart leaves an open session open.
+struct Chip {
+    Byte sequence;
+    bool application, session, prepared, header, reply_ready, lost;
+    Frame reply;
+    U32 received, expected_crc, product, busy;
+    Byte page[4096];
+};
 enum class Fault {
     none,
     silence,
@@ -42,15 +50,23 @@ enum class Fault {
 
 class Model : public Platform {
 public:
-    explicit Model(Media& storage) : media(storage) {}
+    // kept: the chip a Blackfin restart left running (its reply on the way is lost). None: the chip powers on too.
+    explicit Model(Media& storage, Chip* kept = nullptr) : media(storage), chip(kept ? *kept : own) {
+        chip.reply_ready = chip.lost = false;
+        chip.busy = 0;
+    }
+    Model(const Model&) = delete;
     Media& media;
+    Chip own = {};
+    Chip& chip;
     Fault fault = Fault::none;
     U32 millis = 0, flag = 0, prepares = 0, chunks = 0, finishes = 0, exits = 0, writes = 0, commands = 0;
-    bool application = false, power = true;
+    U32 changes = 0; // commands other than a query
+    bool power = true;
     std::string screen;
-    // Simulate a reset by discarding this object and giving the same Media to a new Model.
+    // A power cycle: the same Media in a new Model. A Blackfin restart: the same Media and Chip.
     virtual void point(const char*, U32 = 0) {}
-    bool powered() override { return power && !(fault == Fault::low_at_prepare && session); }
+    bool powered() override { return power && !(fault == Fault::low_at_prepare && chip.session); }
     U32 marker() override { return flag; }
     void mark(U32 value) override;
     void show(const char* line) override { screen = line; }
@@ -68,11 +84,6 @@ protected:
     virtual bool persist_flash() { return true; }
 
 private:
-    Byte sequence = 0;
-    bool session = false, prepared = false, header = false, reply_ready = false, lost = false;
-    Frame reply = {};
-    U32 received = 0, expected_crc = 0, product = 0, busy = 0;
-    Byte page[4096] = {};
     bool program_page(U32 number);
     bool request(const Frame& f);
     void info();

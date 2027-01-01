@@ -59,30 +59,30 @@ void Model::info() {
                     media.flash[8] == 255 ? "1.0.65535+65535" :
                     updated()             ? "1.0.2+0" :
                                             "1.0.1+0";
-    if (application && fault == Fault::wrong_runtime) v = "1.0.1+0";
-    std::string value = application ? "mode:normal;" : "mode:bootloader;";
+    if (chip.application && fault == Fault::wrong_runtime) v = "1.0.1+0";
+    std::string value = chip.application ? "mode:normal;" : "mode:bootloader;";
     value += fault == Fault::foreign ? "product:other;" : "product:OP-XY;";
     value += "sw_version:";
     value += v;
-    if (!application)
+    if (!chip.application)
         value +=
             fault == Fault::wrong_loader ? ";bl_version:900.0.1+0;boot_slot:0" : ";bl_version:1000.0.10+0;boot_slot:0";
-    reply.size = Byte(value.size());
-    std::memcpy(reply.data, value.data(), value.size());
+    chip.reply.size = Byte(value.size());
+    std::memcpy(chip.reply.data, value.data(), value.size());
 }
 bool Model::program_page(U32 number) {
-    if (number >= 60 || !prepared || valid()) {
+    if (number >= 60 || !chip.prepared || valid()) {
         unsafe = true;
         return false;
     }
     Byte* out = media.flash.data() + record_size + number * page_size;
     std::memset(out, 255, page_size);
     point("erased", number);
-    std::memcpy(out, page, page_size / 2);
+    std::memcpy(out, chip.page, page_size / 2);
     point("half", number);
-    std::memcpy(out + page_size / 2, page + page_size / 2, page_size / 2);
+    std::memcpy(out + page_size / 2, chip.page + page_size / 2, page_size / 2);
     point("programmed", number);
-    std::memset(page, 255, sizeof(page));
+    std::memset(chip.page, 255, sizeof(chip.page));
     return true;
 }
 bool Model::request(const Frame& f) {
@@ -96,79 +96,81 @@ bool Model::request(const Frame& f) {
         unsafe = true;
         return false;
     }
-    reply.data[0] = 0x54;
-    reply.size = 1;
+    chip.reply.data[0] = 0x54;
+    chip.reply.size = 1;
     if (p[0] == 0xee && f.size == 1) {
-        if (session || application != reply_ready) {
+        if (chip.session || chip.application != chip.reply_ready) {
             unsafe = true;
             return false;
         }
-        if (application) {
-            application = false;
+        if (chip.application) {
+            chip.application = false;
             point("enter");
         } else {
-            session = true;
+            chip.session = true;
             point("session");
         }
         return true;
     }
     if (p[0] == 0x18 && f.size == 1) {
-        if (!valid() || application || reply_ready) {
+        if (!valid() || chip.application || chip.reply_ready) {
             unsafe = true;
             return false;
         }
         ++exits;
-        application = !session && fault != Fault::stuck;
-        session = false;
-        point(application ? "jump" : "exit");
+        const bool jumps = !chip.session && fault != Fault::stuck;
+        chip = {}; // either way the chip starts over
+        chip.application = jumps;
+        point(chip.application ? "jump" : "exit");
         return true;
     }
-    if (!session || !reply_ready || marker() != pending || media.journal.empty()) {
+    if (!chip.session || !chip.reply_ready || marker() != pending || media.journal.empty()) {
         unsafe = true;
         return false;
     }
     if (fault == Fault::refuse) {
-        reply.data[0] = 0x46;
+        chip.reply.data[0] = 0x46;
         return true;
     }
     if (p[0] == 2 && f.size == 14 && p[9] == 0xb0 && target(p + 1) && (big(p + 10) >> 10) == 0x210) {
-        product = big(p + 10);
+        chip.product = big(p + 10);
         ++prepares;
         point("prepare");
         std::fill(media.flash.begin(), media.flash.begin() + record_size, 255);
         if (!persist_flash()) return false;
-        prepared = true;
-        std::memset(page, 255, sizeof(page));
+        chip.prepared = true;
+        std::memset(chip.page, 255, sizeof(chip.page));
         point("invalid");
-        lost = fault == Fault::lost_prepare;
-        busy = fault == Fault::busy || fault == Fault::forever_busy ? 2 : 0;
+        chip.lost = fault == Fault::lost_prepare;
+        chip.busy = fault == Fault::busy || fault == Fault::forever_busy ? 2 : 0;
         return true;
     }
-    if (prepared && p[0] == 3 && !header && f.size == 65 && big(p + 1) == 0xbeefcafe && p[5] == 3 &&
-        big(p + 6) == image_bytes && target(p + 12) && big(p + 20) == 0x1f000 && big(p + 24) == product &&
+    if (chip.prepared && p[0] == 3 && !chip.header && f.size == 65 && big(p + 1) == 0xbeefcafe && p[5] == 3 &&
+        big(p + 6) == image_bytes && target(p + 12) && big(p + 20) == 0x1f000 && big(p + 24) == chip.product &&
         std::all_of(p + 28, p + 65, [](Byte b) { return !b; })) {
-        expected_crc = U32(p[10]) << 8 | p[11];
-        header = true;
+        chip.expected_crc = U32(p[10]) << 8 | p[11];
+        chip.header = true;
         point("header");
         return true;
     }
-    if (header && p[0] == 3 && received < image_bytes && f.size == 1 + std::min(chunk_bytes, image_bytes - received)) {
+    if (chip.header && p[0] == 3 && chip.received < image_bytes &&
+        f.size == 1 + std::min(chunk_bytes, image_bytes - chip.received)) {
         ++chunks;
         point("chunk", chunks);
         for (U32 i = 1; i < f.size; ++i) {
-            page[received % page_size] = p[i];
-            ++received;
-            if (received % page_size == 0 && !program_page(received / page_size - 1)) return false;
+            chip.page[chip.received % page_size] = p[i];
+            ++chip.received;
+            if (chip.received % page_size == 0 && !program_page(chip.received / page_size - 1)) return false;
         }
         point("accepted", chunks);
-        lost = fault == Fault::lost_chunk && chunks == 494;
+        chip.lost = fault == Fault::lost_chunk && chunks == 494;
         return true;
     }
-    if (header && p[0] == 5 && f.size == 1 && received == image_bytes) {
+    if (chip.header && p[0] == 5 && f.size == 1 && chip.received == image_bytes) {
         ++finishes;
         point("finish");
-        if (!program_page(received / page_size)) return false;
-        if (crc16(media.flash.data() + record_size, image_bytes) != expected_crc) return false;
+        if (!program_page(chip.received / page_size)) return false;
+        if (crc16(media.flash.data() + record_size, image_bytes) != chip.expected_crc) return false;
         // Real stock writes the validity word first. A torn version is observable.
         const Byte settings[] = {0x19, 0xb6, 0x82, 0x5a, 1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0};
         for (U32 i = 0; i < 16; i += 4) {
@@ -176,57 +178,58 @@ bool Model::request(const Frame& f) {
             point("record", i + 4);
         }
         if (!persist_flash()) return false;
-        lost = fault == Fault::lost_finish;
-        busy = fault == Fault::busy ? 2 : 0;
+        chip.lost = fault == Fault::lost_finish;
+        chip.busy = fault == Fault::busy ? 2 : 0;
         return true;
     }
     unsafe = true;
     return false;
 }
 void Model::progress(U32 bytes) {
-    if (bytes != received || reply_ready) unsafe = true;
+    if (bytes != chip.received || chip.reply_ready) unsafe = true;
     point("ack", chunks);
 }
 bool Model::send(const Wire& wire) {
     Frame f;
-    if (!decode(wire, f) || (f.route != 0x13 && (f.route & 0xcf) != 0x83) || reply_ready) {
+    if (!decode(wire, f) || (f.route != 0x13 && (f.route & 0xcf) != 0x83) || chip.reply_ready) {
         unsafe = true;
         return false;
     }
     ++commands;
-    reply_ready = f.route != 0x13;
-    reply.type = Byte(f.type + 1);
-    reply.route = Byte(0x30 + (f.route >> 4));
-    lost = false;
+    changes += f.type != 9;
+    chip.reply_ready = f.route != 0x13;
+    chip.reply.type = Byte(f.type + 1);
+    chip.reply.route = Byte(0x30 + (f.route >> 4));
+    chip.lost = false;
     return request(f);
 }
 
 bool Model::receive(Wire& wire, U32 timeout_ms) {
-    if (!timeout_ms || lost || fault == Fault::silence || (application && fault == Fault::no_runtime)) {
+    if (!timeout_ms || chip.lost || fault == Fault::silence || (chip.application && fault == Fault::no_runtime)) {
         millis += timeout_ms;
         return false;
     }
     Frame f = {};
-    f.sequence = sequence++;
+    f.sequence = chip.sequence++;
     ++millis;
-    if (!reply_ready || (fault == Fault::late_greeting && chunks == 494)) {
-        if (session && fault != Fault::late_greeting) return false;
+    if (!chip.reply_ready || (fault == Fault::late_greeting && chunks == 494)) {
+        if (chip.session && fault != Fault::late_greeting) return false;
         f.route = 0x31;
         f.type = 5;
         f.size = 1;
-        f.data[0] = application ? 0xaa : 0xbb;
-        point(application ? "app_greeting" : "loader_greeting");
+        f.data[0] = chip.application ? 0xaa : 0xbb;
+        point(chip.application ? "app_greeting" : "loader_greeting");
     } else {
-        f.route = reply.route;
-        f.type = reply.type;
-        if (busy) {
+        f.route = chip.reply.route;
+        f.type = chip.reply.type;
+        if (chip.busy) {
             f.size = 1;
             f.data[0] = 0x92;
-            if (fault != Fault::forever_busy) --busy;
+            if (fault != Fault::forever_busy) --chip.busy;
         } else {
-            f.size = reply.size;
-            std::memcpy(f.data, reply.data, f.size);
-            reply_ready = false;
+            f.size = chip.reply.size;
+            std::memcpy(f.data, chip.reply.data, f.size);
+            chip.reply_ready = false;
             if (!chunks || f.type != 14 || finishes) point("reply");
         }
     }
