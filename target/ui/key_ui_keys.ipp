@@ -105,7 +105,12 @@ volatile uint32_t trust_drawn XYF_DATA = 0; // the question on screen (present: 
 volatile uint32_t battery_drawn XYF_DATA = 0; // the battery's mark and warning on screen (battery.hpp view)
 // The marks looked at: whether one came or went. marks_blink: one only turned hollow or filled, which needs no whole page.
 bool marks_blink XYF_DATA = false;
+// PLAY's page has no USB marks or activity line. Never redraw the whole page for them during its hold.
 bool marks_changed() {
+    if (lesson_moves()) {
+        marks_blink = false;
+        return false;
+    }
     const uint32_t differ = xy_forever::usb_menu::host_marks() ^ usb_drawn;
     marks_blink = (differ & 12u) != 0;
     return (differ & 3u) != 0;
@@ -118,6 +123,7 @@ bool question_changed() {
 bool usb_view_changed() {
     if (question_changed()) return true;
     if (xyf::battery::view() != battery_drawn) return true;
+    if (lesson_moves()) return false;
     return marks_changed() || xy_forever::usb_menu::host_activity() != usb_drawn_line ||
            (xyf::menu::about_shown(app) && xy_forever::usb_menu::image_label() != image_drawn);
 }
@@ -176,6 +182,7 @@ void starting_name() {
 volatile uint32_t presenting XYF_DATA = 0;
 xyf::motion::Glide progress_way XYF_DATA = {}; // the progress screen's dot
 void owe_picture() { dirty = 1; }
+bool tutorial_visible() { return lesson_shown() && xyf::screen::kind(screen_facts()) == xyf::screen::tutorial; }
 #include "key_ui_pace.ipp" // the pace of what moves, and when a picture may be drawn
 // a frame of a screen that moves by itself is due (the saver's are the loop's: saver_step). waits: frame_due.
 bool moving_frame_due(bool waits) {

@@ -200,8 +200,9 @@ void kept_step(const Menu& m) {
 
 // The boot plan's and the content switch's work: the progress screen, pending, the first row, the status line.
 void jobs_step(Menu& m) {
+    const bool waiting = xy_forever::mods_io::page_waits();
     if (const uint32_t redraw = xy_forever::mods_io::pump()) // the progress screen
-        if (plan_covers()) {
+        if (plan_covers() && !waiting) { // no full redraw for progress hidden by "almost there"
             XYF_SIM_ONLY(redraw == 1 ? log_progress() : void());
             dirty = 1;
         }
@@ -551,14 +552,17 @@ void run_menu(Result& r) {
 // Then a frame when that changed the screen, or a plan's progress screen's next one is due (moving_pace). So a key shows
 // at once, and a plan's bar moves, while B waits on storage or works. Only while the menu loop has the screen, never
 // from an interrupt, inside a frame, inside a key's handling or inside itself.
-// It looks whether there is something to do every 2 ms, so that asking costs the work nothing either.
-const uint32_t wait_keys_ms = 16, look_units = 780;
+// Look every 2 ms, or every quarter ms on the setup animation and during PLAY.
+const uint32_t wait_keys_ms = 16, look_units = 780, first_look_units = 98;
 uint32_t looked_at XYF_DATA = 0;
 }
 namespace xy_forever { namespace key_ui {
 void job_frame(bool waits) {
     const uint32_t t = cycles_div1024(); // (nothing else first: a tight loop calls this at every turn)
-    if (t - looked_at < look_units || !where_screen || presenting || key_polling || wait_pass || in_interrupt()) return;
+    const uint32_t gone = t - looked_at;
+    if (gone < first_look_units || !where_screen || presenting || key_polling || wait_pass) return;
+    if (gone < look_units && !lesson_moves() && !xy_forever::mods_io::page_waits()) return;
+    if (in_interrupt()) return;
     looked_at = t;
     wait_pass = 1;
     if (menu_screen && ms_since(keys_at) >= wait_keys_ms) {
@@ -573,7 +577,8 @@ void job_frame(bool waits) {
     const bool still = saver.on; // the saver's frames are the loop's (a key that wakes it sets dirty and ends it)
     if (dirty) { // the loop's pass still draws its own state at its end (its status line may have changed meanwhile)
         dirty = 0;
-        redraw_owed = 1;
+        // A practice page has no status line to refresh. A second full redraw would interrupt PLAY's bar.
+        if (!lesson_moves()) redraw_owed = 1;
         present(changed);
     } else if (!still && (moving || marks)) present(marks ? changed : moves);
     wait_pass = 0;
@@ -635,6 +640,9 @@ void refresh_catalog() {
 void host_view() {
     if (saver.on) return; // the wake redraws
     if (menu_screen && usb_view_changed()) present(changed);
+}
+void burst_frame() {
+    if (lesson_shown() || xyf::ui::moves() || app.hold) job_frame();
 }
 void job_view() {
     if (menu_screen && !saver.on) present(changed);
