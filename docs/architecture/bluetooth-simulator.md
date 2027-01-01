@@ -2,7 +2,7 @@
 
 Part of [simulator control](simulator-control.md). [#33](https://github.com/trappar/xy-forever/issues/33)
 is under review. What the updater stores and does at each start: [Bluetooth update recovery](bluetooth-update.md).
-No device command or physical driver exists. The updater refuses a Blackfin build.
+The writer refuses a Blackfin build. A [separate diagnostic](bluetooth-probe.md) can check the mode only.
 The controls below run only on the simulator's control port. Each `ble` action is a simulated power cycle.
 
 ## Run the checks
@@ -14,6 +14,9 @@ The controls below run only on the simulator's control port. Each `ble` action i
   The native harness alone also runs without private files (`xyf_hosttest.program('ble_cuts')`, arguments
   `--all 0 1`; `--case N`: one of the recovery cases). A sweep throws away its virtual chip and journal between cases.
   It keeps both across a cut.
+- Add `--adapter` to the sweep for the two-processor journal path and UART driver. This covers all 988
+  chunks and 17 other boundaries. The six temporary-file boundaries are specific to the sidecar. The tests
+  above cover refusal between the adapter's two publications and on either flush failure.
 
 ## Controls
 
@@ -23,12 +26,22 @@ The operation is synchronous at the next simulated boot. Advance the clock befor
 | Line | What it does |
 |---|---|
 | `ble probe` | Require loader 1.0.1+0, enter, query, exit once and verify the loader again. No prepare, flash operation or journal. |
+| `ble uart` | Supply the diagnostic boot chord and exercise the target driver with split UART replies. |
+| `ble adapter` | Simulate an update through the target file client, storage server and UART with the synthetic image. |
+| `ble staged` | Same path with the pinned official input from `ble official`. |
+| `set ble_flush_fail N` | Fail the Nth adapter flush, 1 for the temporary file or 2 after rename. |
+| `set ble_delay_ms N` | Delay each receive frame on the adapter by N ms on the board clock. |
 | `ble update` | The owner asks for the update or a repair, with the fixed, synthetic 244,816-byte image. |
 | `ble official` | Use the exact official 1.0.2+0 application placed beside the simulated boot partition as `<bootpart>.ble-input`. |
 | `ble status` | Last result, prepares, chunks, exits and the simulated pending word. Counts are for the last boot. |
 | `set ble_cut N` | Once, cut after data chunk N reached the chip and before its reply (1..988), or use a negative stage below. |
 | `set ble_fault N` | Persistent fault, cleared by setting 0. See `Fault` in `host/sim/ble_model.hpp`. |
 | `power plain` | Restart and let the saved journal decide, before normal startup. |
+
+Use a fresh simulator for each storage model. The adapter stays selected across board cuts within that
+process. Its job file and separate authorization record use a different layout from the sidecar sweep.
+Allow 12 s of simulated time for `ble uart`, and longer with delayed frames. The mode check takes the
+menu's real battery readings from the simulated PSoC. The adapter's update uses simulated power inputs.
 
 Results in order from 0 are idle, mode check passed, verified, storage error, invalid record or image,
 tries used up, power insufficient, peer not recognized, transfer failed, application unconfirmed,
