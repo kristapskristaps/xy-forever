@@ -7,8 +7,10 @@ import unittest
 
 import pytest
 import test_sim_device_uninstall as U
+import test_sim_stock_writer as W
 import test_simulator as T
 import xyf_hosttest
+from conftest import verified_build
 
 from xy_forever import usb_proto as P
 from xyf_dev import sim
@@ -23,16 +25,15 @@ def test_bluetooth_protocol_and_sampled_cuts():
     assert 'Bluetooth model passed' in report.stdout
 
 
-@pytest.mark.gate
-@unittest.skipIf(T.UNAVAILABLE, T.UNAVAILABLE)
-class BluetoothTest(T.Driver, unittest.TestCase):
+class Board(T.Driver):
+    otp = None
     setUpClass = classmethod(T.SimulatorTest.setUpClass.__func__)
     tearDownClass = classmethod(T.SimulatorTest.tearDownClass.__func__)
     tearDown = T.SimulatorTest.tearDown
     connect = T.SimulatorTest.connect
 
     def setUp(self):
-        T.SimulatorTest.setUp(self)
+        T.SimulatorTest.setUp(self, otp=self.otp)
         self.journal = self.dir / 'bootpart.bin.ble-job'
         self.chip = self.dir / 'bootpart.bin.ble-chip'
         self.sim.advance(2500)
@@ -42,6 +43,10 @@ class BluetoothTest(T.Driver, unittest.TestCase):
         self.sim.advance(4500)
         return self.sim.control('ble status')
 
+
+@pytest.mark.gate
+@unittest.skipIf(T.UNAVAILABLE, T.UNAVAILABLE)
+class BluetoothTest(Board, unittest.TestCase):
     def test_probe_and_power_gate(self):
         probe = self.command('ble probe')
         self.assertEqual((probe['result'], probe['prepares'], probe['exits'], probe['marker']), (1, 0, 2, 0))
@@ -195,6 +200,48 @@ class BluetoothTest(T.Driver, unittest.TestCase):
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares'], result['exits']), (2, 0, 1))
         self.assertEqual(self.sim.status()['b'], 'os')
+
+
+@pytest.mark.gate
+@unittest.skipIf(U.UNAVAILABLE, U.UNAVAILABLE)
+class BlockedInstallTest(Board, unittest.TestCase):
+    """A fixed XY Forever goes in over USB, as the web app and xyf-host install it, and resumes the update."""
+
+    restarted = T.SimulatorTest.restarted
+    wait = T.SimulatorTest.wait
+    otp = W.OTP
+
+    def test_a_new_build_is_installed_and_resumes_the_job(self):
+        data = (verified_build(self) / 'candidate.ldr').read_bytes()
+        digest = hashlib.sha256(data).digest()
+        self.sim.set('ble_fault', 8)
+        self.assertEqual(self.command('ble update')['result'], 8)
+        self.sim.set('ble_fault', 0)
+        job = self.journal.read_bytes()
+        dev = self.connect(startup_ready=True)
+        stock = sim.STOCK_OS.read_bytes()
+        self.assertEqual(dev.stage(stock), 0)
+        self.assertEqual(dev.install(hashlib.sha256(stock).digest())[:2], (P.ids.S_IMAGE, 0))
+        self.assertEqual(self.sim.status()['boot_writes'], 0)
+        self.assertEqual(dev.stage(data), 0)
+        self.assertEqual(dev.install(digest), (0, len(data), 1, len(data) // 512 + 1))
+        self.assertEqual(self.sim.control('partition')['sha256'], digest.hex())
+        self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 1))[0], P.ids.S_REFUSED)
+        boots = self.sim.status()['b_boots']
+        self.assertEqual(dev.call(P.REBOOT, struct.pack('<I', 2))[0], 0)
+        dev.t.close()
+        self.restarted(boots)
+        # The restart left the chip in its session: still blocked, nothing spent, the host served.
+        dev = self.connect(startup_ready=True)
+        self.assertIn('menu: line: XY Forever installed.', (self.dir / 'log.txt').read_text())
+        result = self.sim.control('ble status')
+        self.assertEqual((result['result'], result['prepares'], result['exits']), (11, 0, 0))
+        self.assertEqual(self.journal.read_bytes(), job)
+        self.assertEqual(dev.call(P.CONTINUE)[0], P.ids.S_REFUSED)
+        result = self.command('power plain')
+        self.assertEqual((result['result'], result['prepares'], result['marker']), (2, 1, 0))
+        self.assertEqual(self.sim.status()['b'], 'os')
+        self.assertEqual(self.sim.control('partition')['sha256'], digest.hex())
 
 
 @pytest.mark.gate

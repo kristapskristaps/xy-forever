@@ -551,6 +551,16 @@ static const Command* command(uint8_t type) {
         if (c.type == type) return &c;
     return nullptr;
 }
+#if defined(XYF_SIM)
+// An unfinished Bluetooth update: nothing a host sends starts an OS or takes XY Forever off. Installing an XY Forever
+// build and the restart into its menu still run, so a fixed one can finish the update.
+static bool ble_refuses(U32 type, const uint8_t* payload, U32 length) {
+    if (!xyf_sim::ble_blocked()) return false;
+    if (type == P::t_reboot) return length == 4 && P::get32(payload) == reboot_os;
+    return type == P::t_continue || type == P::t_library_boot || type == P::t_menu_converge ||
+           type == P::t_uninstall_start; // (t_uninstall: write_staged)
+}
+#endif
 static U32 home_receive_chunk() {
     Result& r = result;
     const U32 avail = cdc_available();
@@ -614,10 +624,7 @@ static U32 home_receive_chunk() {
             hello(seq);
         } else if (!home_greeted) status_only(type, seq, P::s_state);
 #if defined(XYF_SIM)
-        else if (xyf_sim::ble_blocked() &&
-                 (type == P::t_continue || type == P::t_library_boot || type == P::t_menu_converge ||
-                  type == P::t_reboot || type == P::t_install || type == P::t_uninstall_start))
-            status_only(type, seq, P::s_refused);
+        else if (ble_refuses(type, payload, length)) status_only(type, seq, P::s_refused);
 #endif
         else if (off) status_only(type, seq, P::s_serial_off); // answered at once, nothing done
         else if (!c && !stage2_loaded()) status_only(type, seq, P::s_unsupported); // busy or not
