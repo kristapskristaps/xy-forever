@@ -115,7 +115,9 @@ void faults(const Bytes& image, const hash::Digest& pin) {
         Media media;
         Rig probe(media, image, pin);
         if (running) probe.leave();
-        assert(probe.boot(Task::probe) == Result::probed && probe.chip.application && probe.exits == 2);
+        assert(probe.boot(Task::probe) == (running ? Result::peer : Result::probed));
+        assert(probe.chip.application == running && !probe.chip.session && probe.exits == !running);
+        assert(probe.changes == (running ? 0u : 2u));
         assert(!probe.prepares && !probe.writes && media.flash == baseline.flash && media.journal.empty());
         Rig start(media, image, pin);
         if (running) start.leave();

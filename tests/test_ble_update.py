@@ -90,7 +90,7 @@ class Board(T.Driver):
 class BluetoothTest(Board, unittest.TestCase):
     def test_probe_and_power_gate(self):
         probe = self.command('ble probe')
-        self.assertEqual((probe['result'], probe['prepares'], probe['exits'], probe['marker']), (1, 0, 2, 0))
+        self.assertEqual((probe['result'], probe['prepares'], probe['exits'], probe['marker']), (1, 0, 1, 0))
         self.assertFalse(self.journal.exists())
         self.assertFalse(self.chip.exists())
         self.sim.control('battery none')

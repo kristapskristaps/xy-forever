@@ -22,7 +22,7 @@ The operation is synchronous at the next simulated boot. Advance the clock befor
 
 | Line | What it does |
 |---|---|
-| `ble probe` | Enter the loader session, ask the version, exit and verify the original application. No prepare, flash operation or journal. |
+| `ble probe` | Require loader 1.0.1+0, enter, query, exit once and verify the loader again. No prepare, flash operation or journal. |
 | `ble update` | The owner asks for the update or a repair, with the fixed, synthetic 244,816-byte image. |
 | `ble official` | Use the exact official 1.0.2+0 application placed beside the simulated boot partition as `<bootpart>.ble-input`. |
 | `ble status` | Last result, prepares, chunks, exits and the simulated pending word. Counts are for the last boot. |

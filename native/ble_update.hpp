@@ -2,12 +2,7 @@
 #define XYF_BLE_UPDATE_HPP
 
 #include "hash.hpp"
-#if defined(__bfin__) || defined(__ADSPBLACKFIN__)
-#error Bluetooth programming is offline only. No device driver has been qualified.
-#endif
-
-// OP-XY Bluetooth application only. Nothing in a device build links this module.
-// The only implementation of Platform is the offline simulator.
+// OP-XY Bluetooth application only. The Blackfin diagnostic links framing and the mode check alone.
 namespace xyf_core { namespace ble {
 constexpr U32 image_bytes = 244816, chunk_bytes = 248;
 constexpr U32 attempts = 3; // writes without being asked; each time the owner asks gives as many again
