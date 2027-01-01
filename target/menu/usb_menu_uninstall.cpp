@@ -149,6 +149,9 @@ static void uninstall_fail(U32 code, const char* detail) {
     uninstall_stage(un_failed, detail);
 }
 U32 uninstall_begin(bool preview, U32 token, bool look) {
+#if defined(XYF_SIM)
+    if (!preview && ::xyf_sim::ble_blocked()) return P::s_refused; // before it restores any content
+#endif
     if (token && token != choice.token) return P::s_refused;
     if (!menu_usb) return P::s_refused; // the stock service identity gate did not open
     stop_idle_gc();

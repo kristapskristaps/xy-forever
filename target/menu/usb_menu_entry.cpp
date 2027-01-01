@@ -27,6 +27,9 @@ const char* power_cycle_text() {
 U32 check_id XYF_DATA = 0;
 const char* menu_uninstall() {
     const U32 code = check_id ? uninstall_begin(false, check_id) : U32(P::s_refused);
+#if defined(XYF_SIM)
+    if (code == P::s_refused && ::xyf_sim::ble_blocked()) return ::xyf_sim::ble_blocked();
+#endif
     if (code == P::s_ok) {
         uninstall_job.page = true;
         check_id = uninstall_job.id;

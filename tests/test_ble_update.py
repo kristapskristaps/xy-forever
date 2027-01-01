@@ -1,10 +1,12 @@
 """Offline only. A native virtual peer in CI, plus the complete two-processor simulator with stock fixtures."""
 
+import hashlib
 import struct
 import subprocess
 import unittest
 
 import pytest
+import test_sim_device_uninstall as U
 import test_simulator as T
 import xyf_hosttest
 
@@ -193,3 +195,55 @@ class BluetoothTest(T.Driver, unittest.TestCase):
         result = self.command('power plain')
         self.assertEqual((result['result'], result['prepares'], result['exits']), (2, 0, 1))
         self.assertEqual(self.sim.status()['b'], 'os')
+
+
+@pytest.mark.gate
+@unittest.skipIf(U.UNAVAILABLE, U.UNAVAILABLE)
+class BlockedUninstallTest(U.UninstallBase):
+    """An unfinished Bluetooth update: no OS is written over XY Forever, whoever asks."""
+
+    otp = U.OTP
+
+    def setUp(self):
+        super().setUp()
+        self.sim.set('ble_fault', 8)
+        self.assertTrue(self.sim.control('ble update')['ok'])
+        self.sim.advance(5000)
+        self.connect()
+        self.sim.settle()
+        self.quiet()
+        self.assertEqual(self.sim.control('ble status')['result'], 8)
+        self.job_file = (self.dir / 'bootpart.bin.ble-job').read_bytes()
+        self.before = self.files()
+
+    def kept(self):
+        self.sim.advance(5000)
+        self.sim.settle()
+        self.assertEqual(self.sim.status()['boot_writes'], 0)
+        self.assertTrue(self.sim.status()['listening'])
+        self.assertEqual(self.files(), self.before)
+        self.assertEqual((self.dir / 'bootpart.bin.ble-job').read_bytes(), self.job_file)
+
+    def test_the_uninstall_page_says_why_and_changes_nothing(self):
+        self.uninstall_page()
+        self.hold_m2()
+        self.wait(lambda: self.lines('menu: uninstall: '), 'the answer')
+        self.assertEqual(self.lines('menu: uninstall: '), ['Bluetooth write interrupted'])
+        self.kept()
+
+    def test_a_computer_is_refused_every_way_to_another_os(self):
+        token = self.preview()[3]  # the check alone changes nothing: still answered
+        for payload in (struct.pack('<I', 1), struct.pack('<II', 1, token)):
+            self.assertEqual(self.dev.call(P.ids.UNINSTALL_START, payload)[0], P.ids.S_REFUSED)
+        self.assertEqual(self.dev.call(P.ids.RESTORE_STATUS, struct.pack('<I', 1))[0], 0)
+        # An older client's start, which turns the running check into the uninstall.
+        self.assertEqual(self.dev.call(P.ids.UNINSTALL_START, struct.pack('<I', 1))[0], P.ids.S_REFUSED)
+
+        def ended():
+            code, payload = self.dev.call(P.ids.RESTORE_STATUS, bytes(4))
+            return code == 0 and not struct.unpack_from('<I', payload)[0]
+
+        self.wait(ended, 'the check, still only a check')
+        self.assertEqual(self.dev.stage(self.image), 0)
+        self.assertEqual(self.dev.uninstall(hashlib.sha256(self.image).digest())[:2], (P.ids.S_REFUSED, 0))
+        self.kept()
