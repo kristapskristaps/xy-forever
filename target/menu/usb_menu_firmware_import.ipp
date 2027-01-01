@@ -2,7 +2,6 @@
 // publication. Only os.ldr gets a library path; each factory member is a hash reference.
 namespace sr = xyf::stock_recovery;
 static const char factory_prefix[] = "firmware/blackfin/content/";
-static const char firmware_root[] = "/yaffs2/xy-forever/firmware";
 // data's SHA-256 as 64 hex digits.
 static bool firmware_sha(const uint8_t* data, U32 n, uint8_t* hex) {
     pack_hash::Sha256 h;
@@ -518,7 +517,7 @@ __attribute__((noinline)) static U32 firmware_aside(PackImportJob& j, const char
         if (code != P::s_sha) return code;
         if (end + 4 > file_engine::max_path) break;
         path[end] = '.';
-        path[end + 1 + decimal_text(path + end + 1, n)] = 0;
+        decimal_text(path + end + 1, n);
     }
     return P::s_storage;
 }
@@ -683,7 +682,7 @@ static U32 firmware_baseline(PackImportJob& j) {
     if (!firmware_sha(j.ref_text, n, hash)) return P::s_sha;
     const U32 current = firmware_verify(j, xc::managed_list, n, hash);
     if (!current || current == P::s_cancelled || j.io.lost()) return current;
-    if (j.io.mkdir(job_tmp) || j.io.mkdir(xc::saved_folder)) return P::s_storage;
+    if (j.io.mkdir(scratch_folder) || j.io.mkdir(xc::saved_folder)) return P::s_storage;
     for (U32 i = 0; i < j.refs; ++i) {
         if (!xt::same(pack_import_relative(j, i), xc::catalog)) continue;
         char path[file_engine::max_path];

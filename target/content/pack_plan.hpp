@@ -1,6 +1,7 @@
 #ifndef XYF_PACK_PLAN_HPP
 #define XYF_PACK_PLAN_HPP
 #include <stdint.h>
+#include "platform/decimal.hpp"
 #include "../../native/pack_names.hpp"
 #include "../../native/text.hpp"
 // Content packs at boot. Turning a pack on or off, or deleting it, only saves an input (config.json, desired
@@ -142,9 +143,7 @@ static inline bool edit(Choice& c, const char* name, uint32_t add, uint32_t drop
         }
         r = c.list.count++;
         ++c.used;
-        uint32_t n = 0;
-        for (; name[n] && n + 1 < name_bytes; ++n) c.rows[r].name[n] = name[n];
-        c.rows[r].name[n] = 0;
+        xyf_core::text::copy(c.rows[r].name, name);
         c.rows[r].lists = 0;
         put(c.index, c.rows[r].name, r);
     }
@@ -283,9 +282,7 @@ static inline void label(const Step& s, const Actual& a, char* out, const char* 
     const char* some = firmware ? "a firmware" : "a sound pack";
     if (s.op == op_collect) name = "";
     else if (!name || !*name) name = some;
-    uint32_t k = 0;
-    while (name[k]) ++k;
-    if (n + k > heading_chars) name = some;
+    if (n + xyf_core::text::length(name) > heading_chars) name = some;
     while (*name && n + 1 < label_bytes) out[n++] = *name++;
     out[n] = 0;
 }
@@ -402,24 +399,21 @@ static inline uint8_t tfw_kind(const uint8_t* head, uint32_t n) {
 }
 // a content pack .tfw's identity from its first n bytes: the SHA-256 its header declares for its ciphertext (the
 // import's record keeps it as sha256=), as tfw::parse places it (babecafe + beefcafe: header at 0x80; beefcafe: 0x40).
-// False: no such header in those bytes.
+// Return the digest in head, or null unless all 32 bytes are present.
 static const uint32_t identity_head = 0x80 + 0x9c + 32;
-static inline bool tfw_identity(const uint8_t* head, uint32_t n, uint8_t* digest) {
+static inline const uint8_t* tfw_identity(const uint8_t* head, uint32_t n) {
     auto magic = [&](uint32_t at, uint8_t a, uint8_t b) {
         return n >= at + 4 && head[at] == a && head[at + 1] == b && head[at + 2] == 0xca && head[at + 3] == 0xfe;
     };
     const uint32_t base = magic(0, 0xba, 0xbe) && magic(0x40, 0xbe, 0xef) ? 0x80u : magic(0, 0xbe, 0xef) ? 0x40u : 0u;
-    if (!base || n < base + 0x9c + 32) return false;
-    for (uint32_t i = 0; i != 32; ++i) digest[i] = head[base + 0x9c + i];
-    return true;
+    return base && n >= base + 0x9c + 32 ? head + base + 0x9c : nullptr;
 }
 // the Sound packs page's figures (usb_menu_pack_list.cpp). A pack manifest's text (teenage engineering's
 // manifest.json: "name", "version", "author"): key's string value, printable ASCII (any other byte as '?'; escapes
 // as the character escaped), cut to room - 1 bytes. False: no such key with a string value (out "").
 static inline bool manifest_text(const char* json, uint32_t n, const char* key, char* out, uint32_t room) {
     out[0] = 0;
-    uint32_t k = 0;
-    while (key[k]) ++k;
+    const uint32_t k = xyf_core::text::length(key);
     for (uint32_t at = 0; at + k + 2 < n; ++at) {
         if (json[at] != '"') continue;
         uint32_t i = 0;
@@ -487,17 +481,7 @@ static inline void size_text(char* out, uint32_t kib_value) {
         whole >>= 10;
     } else if (!mib) whole = kib_value;
     char digits[10];
-    uint32_t d = 0;
-    static const uint32_t tens[9] = {1000000000u, 100000000u, 10000000u, 1000000u, 100000u, 10000u, 1000u, 100u, 10u};
-    for (uint32_t t = 0; t != 9; ++t) {
-        uint32_t q = 0;
-        while (whole >= tens[t]) {
-            whole -= tens[t];
-            ++q;
-        }
-        if (q || d) digits[d++] = char('0' + q);
-    }
-    digits[d++] = char('0' + whole);
+    const uint32_t d = decimal_digits(digits, whole);
     for (uint32_t i = 0; i != d; ++i) {
         if (i && (d - i == 3 || d - i == 6)) out[n++] = ',';
         out[n++] = digits[i];

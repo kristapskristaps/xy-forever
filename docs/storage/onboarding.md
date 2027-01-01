@@ -19,7 +19,7 @@ log names (`setup: step | i/6 | label`):
 3. "Reading content": the content found ([content-set.md](content-set.md#what-the-first-start-keeps)), its own
    step so its MiB count has its own bar.
 4. "Saving stock recovery files": the [stock recovery](stock-recovery.md) check, which saves OS 1.2.1 and its
-   factory files (almost two minutes, most of the setup). Missing files do not prevent setup from finishing.
+   factory files (over a minute, most of the setup). Missing files do not prevent setup from finishing.
 5. "Reading sound packs": the sound packs on the device (the boot plan's pack scan).
 6. "Saving settings": `config.json` with the default as its base (read back from the record, never a
    constant), the default and the fingerprint. The plan ends (`plan_steps` 0), `onboarding.json` says `done` and the menu
@@ -49,12 +49,16 @@ the offer skips it.
 
 - It ends by itself only for a lost storage link, storage that is gone, a change a computer has to repeat, or a boot a
   computer asked for that failed: Home says which. A stuck USB link waits until it is over.
-- The Install page follows it: `menu.tutorial` says how far it is, and can end it as STOP does (the page's **Skip**).
+- The Install page follows it: `menu.tutorial` says how far it is, and can end it as STOP does (the page's **Skip the tutorial**).
   Asked within the last 10 s (`follow_ms`), its last page says "Continue on your computer." first, and names the website for later.
   The request counts as no USB use: no USB mark, and the battery's `usb_quiet` goes on.
-- Its last page also ends once a computer sends data, so that Home shows it (`lesson_step`).
+- Its last page also ends once a computer sends data, so that Home shows it (`lesson_step`). Not while the Install page
+  follows it: that page sends OP-XY 1.2.6 meanwhile.
 - The screen saver never starts while it shows, its offer and its last page included (`saver_step`).
 - "done" on its last page and "boot" on Home are the same button. So, however it ended, a press that boots counts only
   from 400 ms after Home is on the display, as an answer to the USB question does (`home_gate`). Earlier ones are dropped.
+- A firmware's import that a computer asked for at the menu (`menu.converge` mode 4) runs under it: the tutorial keeps the
+  screen, the keys and the knobs (`plan_covers`). Once it is over, the import's progress shows if it still runs, and STOP
+  there stops it. Every other plan covers the tutorial.
 - The USB question and an uninstall a computer started cover it and take the keys and turns. The step then comes back as
   it was, without a hold of PLAY.

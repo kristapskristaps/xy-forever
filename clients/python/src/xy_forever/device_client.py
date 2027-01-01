@@ -8,6 +8,7 @@ any other.
 
 import errno
 import hashlib
+import io
 import os
 import socket
 import struct
@@ -78,6 +79,11 @@ class Device:
         # The simulator answers at once, so a whole call to it (asks included) ends within this
         self.sim_call_s = bounds.SIM_CALL_S if isinstance(transport, TcpPort) else None
 
+    def next_seq(self):
+        """The next request's number, 1 to 255: 0 is an event's."""
+        self.seq = self.seq % 255 + 1
+        return self.seq
+
     def _log_frame(self, body):
         if len(body) < 8:
             return
@@ -121,8 +127,7 @@ class Device:
 
         def send():
             nonlocal wait, due
-            self.seq = (self.seq + 1) & 0xFF
-            seqs.add(self.seq)
+            seqs.add(self.next_seq())
             wait = again(len(seqs) - 1) if again else None
             try:
                 self.t.write(P.encode(kind, self.seq, payload))
@@ -164,8 +169,7 @@ class Device:
         early = {}  # id of the entry -> (status, body) of a reply that came before the oldest's
 
         def send(entry):
-            self.seq = self.seq % 255 + 1
-            entry[0].add(self.seq)
+            entry[0].add(self.next_seq())
             entry[2] = time.monotonic()
             self.t.write(P.encode(kind, self.seq, entry[1]))
 
@@ -235,9 +239,9 @@ class Device:
 
     def read_all(self, path, limit=16 << 20, progress=None):
         """Return the status and all bytes read, including any successful pieces before an error."""
-        data = bytearray()
-        code = self.read_into(path, data.extend, limit, progress)
-        return code, bytes(data)
+        data = io.BytesIO()
+        code = self.read_into(path, data.write, limit, progress)
+        return code, data.getvalue()
 
     def read_into(self, path, consume, limit=16 << 20, progress=None):
         """Pass each successful piece to consume and return the final status. A short piece ends the file."""
@@ -489,8 +493,7 @@ def connect(timeout, hello_every=0.1, hello_window=8.0, log=log, waiting=None):
         window = min(deadline, time.monotonic() + hello_window)
         try:
             while time.monotonic() < window:
-                dev.seq = (dev.seq + 1) & 0xFF
-                transport.write(P.encode(P.HELLO, dev.seq, b''))
+                transport.write(P.encode(P.HELLO, dev.next_seq(), b''))
                 sent += 1
                 until = time.monotonic() + hello_every
                 while time.monotonic() < until:

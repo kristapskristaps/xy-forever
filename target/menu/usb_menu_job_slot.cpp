@@ -218,7 +218,6 @@ int ContentIo::absent(const char* path) {
 }
 
 static_assert(menu_log_area + menu_log_bytes == mtp_slot, "the menu log's slot, then the MTP session's");
-extern const char job_tmp[] = "/yaffs2/xy-forever/tmp";
 
 static_assert(sizeof(JobSlot) <= job_slot_bytes, "the job's state fits before its work region");
 volatile U32 job_state XYF_DATA = job_none;
@@ -349,20 +348,6 @@ bool join(char* out, const char* a, const char* b, const char* c) {
     out[n] = 0;
     return true;
 }
-U32 decimal_text(char* at, U32 v) { // no division (no libgcc)
-    static const U32 tens[10] = {1000000000u, 100000000u, 10000000u, 1000000u, 100000u, 10000u, 1000u, 100u, 10u, 1u};
-    U32 n = 0;
-    for (U32 k = 0; k != 10; ++k) {
-        char d = '0';
-        while (v >= tens[k]) {
-            v -= tens[k];
-            ++d;
-        }
-        if (d != '0' || n || k == 9) at[n++] = d;
-    }
-    at[n] = 0;
-    return n;
-}
 static bool inside(const char* path, const char* folder) { // folder/... (folder without its '/')
     U32 i = 0;
     for (; folder[i]; ++i)
@@ -383,7 +368,7 @@ U32 gone_path(char* out) {
     for (U32 n = 1;; ++n) {
         char digits[12], records[file_engine::max_path];
         decimal_text(digits, n);
-        if (!join(out, job_tmp, "/", gone_head) || !join(out, out, digits) || !join(records, out, "-records"))
+        if (!join(out, scratch_folder, "/", gone_head) || !join(out, out, digits) || !join(records, out, "-records"))
             return P::s_bad_request;
         bool taken = false;
         for (U32 i = 0; i != 2 && !taken; ++i) {
@@ -397,7 +382,7 @@ U32 gone_path(char* out) {
     }
 }
 static bool tmp_ok(const char* path) {
-    return storage_server::valid_path(path) && inside(path, job_tmp) && storage_server::valid_write_path(path);
+    return storage_server::valid_path(path) && inside(path, scratch_folder) && storage_server::valid_write_path(path);
 }
 bool tree_begin(Tree& t, const char* folder) {
     if (!tmp_ok(folder) || !join(t.path, folder, "")) return false;
@@ -516,12 +501,11 @@ U32 walk_step(Walk& w, uint8_t* page, U32 room, bool kept) {
 // the boot plan's resumable work in tmp/: an import's staging pkg-r-<16 hex> (usb_menu_pack_import.cpp), a
 // folder; the import's progress records pkg-r-<16 hex>.p0 and .p1, files.
 bool resumable(const char* name, bool folder) {
-    U32 n = 0;
-    while (name[n]) ++n;
+    const U32 n = xt::length(name);
     if (n != (folder ? 22u : 25u) || name[3] != '-' || name[4] != 'r' || name[5] != '-') return false;
     if (!(name[0] == 'p' && name[1] == 'k' && name[2] == 'g')) return false;
     for (U32 i = 6; i != 22; ++i)
-        if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f'))) return false;
+        if (!xt::is_hex_digit(name[i])) return false;
     return folder || (name[22] == '.' && name[23] == 'p' && (name[24] == '0' || name[24] == '1'));
 }
 // A folder of tmp/ whose work is over once the sweep runs: pkg-*, mtp-* (a firmware upload the website cut short when
@@ -549,7 +533,8 @@ static U32 sweep_step(Sweep& w, uint8_t* page) {
         return tree_more;
     }
     uint32_t count = 0, more = 0, bytes = 0;
-    if (file_client::list(job_tmp, w.skip, page, one_entry, count, more, bytes, mounted) != P::s_ok) return tree_failed;
+    if (file_client::list(scratch_folder, w.skip, page, one_entry, count, more, bytes, mounted) != P::s_ok)
+        return tree_failed;
     if (!count) return tree_done;
     char path[file_engine::max_path], name[file_client::max_name + 1];
     const U32 n = page[5];
@@ -557,7 +542,7 @@ static U32 sweep_step(Sweep& w, uint8_t* page) {
     name[n] = 0;
     const bool gone = page[0] == 1 && gone_folder(name);
     if (gone || w.gone) {
-        if (gone && w.gone && join(path, job_tmp, "/", name) && tree_begin(w.tree, path)) w.removing = 1;
+        if (gone && w.gone && join(path, scratch_folder, "/", name) && tree_begin(w.tree, path)) w.removing = 1;
         else ++w.skip;
         if (gone && !cleanup_due) cleanup_later();
         return tree_more;
@@ -567,12 +552,12 @@ static U32 sweep_step(Sweep& w, uint8_t* page) {
     const bool kept = found && w.resumable;
     if (kept) w.resumable = 2;
     uint32_t size; // an upload's tmp file left behind; a progress record not kept
-    if (page[0] == 0 && join(path, job_tmp, "/", name) &&
+    if (page[0] == 0 && join(path, scratch_folder, "/", name) &&
         (file_engine::upload_size(path, size) || (!kept && resumable(name, false))))
         return tree_change(0x25u, path) == P::s_ok ? tree_more :
                                                      tree_failed; // unlink (uploading(): never the open one)
-    if (page[0] == 1 && swept_folder(name) && !kept && join(path, job_tmp, "/", name) && !xt::same(path, w.keep) &&
-        tree_begin(w.tree, path))
+    if (page[0] == 1 && swept_folder(name) && !kept && join(path, scratch_folder, "/", name) &&
+        !xt::same(path, w.keep) && tree_begin(w.tree, path))
         w.removing = 1;
     else ++w.skip;
     return tree_more;
@@ -599,7 +584,7 @@ bool cleanup_blocked() {
     char name[file_client::max_name + 1];
     uint32_t kind = 0;
     int n;
-    for (U32 i = 0; (n = io.list_one(job_tmp, i, name, kind)) > 0; ++i)
+    for (U32 i = 0; (n = io.list_one(scratch_folder, i, name, kind)) > 0; ++i)
         if (kind == 1 && !gone_folder(name)) return true;
     return n < 0;
 }
@@ -649,7 +634,7 @@ void sweep_yield() {
     if (boot_sweep < 2) boot_sweep = 2;
 }
 void sweep_yield_to(const char* path) {
-    if (inside(path, job_tmp)) sweep_yield();
+    if (inside(path, scratch_folder)) sweep_yield();
 }
 // Background collection yields only between completed IO calls. Foreground
 // jobs may then reuse the workspace; deletion was based on a complete snapshot.

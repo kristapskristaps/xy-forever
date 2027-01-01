@@ -62,7 +62,7 @@ U32 take_start(const char* id) {
         return P::s_bad_request;
     t.stage = tk_sweep;
     t.count = t.text_used = 0;
-    if (pack_kind(t.io, "/yaffs2/xy-forever", "tmp") == 1 && pack_kind(t.io, job_tmp, "pkg-take") != -2) {
+    if (pack_kind(t.io, "/yaffs2/xy-forever", "tmp") == 1 && pack_kind(t.io, scratch_folder, "pkg-take") != -2) {
         if (!tree_begin(t.tree, take_scratch)) return P::s_bad_request;
     } else t.stage = tk_walk;
     walk_begin(t.walk, t.live);
@@ -297,7 +297,8 @@ U32 take_pump(PackJob& j) {
         case tk_walk: {
             const U32 s = take_walk(t, code);
             if (s == tree_done) {
-                if (pack_kind(t.io, "/yaffs2/xy-forever", "tmp") == -2 && t.io.mkdir(job_tmp)) code = P::s_storage;
+                if (pack_kind(t.io, "/yaffs2/xy-forever", "tmp") == -2 && t.io.mkdir(scratch_folder))
+                    code = P::s_storage;
                 else if (pack_kind(t.io, "/yaffs2/xy-forever", "blobs") == -2 && t.io.mkdir(xyf::blob::root))
                     code = P::s_storage;
                 else if (t.io.mkdir(take_scratch)) code = P::s_storage;
@@ -343,8 +344,8 @@ U32 take_pump(PackJob& j) {
     if (code == P::s_storage && t.io.lost()) code = P::s_link;
     if (code && code != P::s_busy) { // where it stopped: the stage, the file's step, why; the file (or folder)
         char at[12], file[12];
-        at[decimal_text(at, t.stage << 16 | t.step << 8 | code)] = 0;
-        file[decimal_text(file, t.file)] = 0;
+        decimal_text(at, t.stage << 16 | t.step << 8 | code);
+        decimal_text(file, t.file);
         menu_log_event("take: stopped at", at, t.stage == tk_walk ? t.walk.path : file);
     }
     if (code) return code;

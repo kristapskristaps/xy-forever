@@ -13,7 +13,7 @@ import { configGet, configWritten, sequenceReport, setStartup } from './config.t
 import { reducedTfw, repairTfw, storedParts } from './tfw-parts.ts';
 import { asideFolder, sendAside } from './aside.ts';
 import type { FileSender } from './aside.ts';
-import { hex, sha256 } from './client.ts';
+import { RESEND_MS, hex, sameBytes, sha256 } from './client.ts';
 import type { CallOptions, Client, TransferOptions } from './client.ts';
 import { parseLdr, validateMemory } from './ldr.ts';
 import type { Range } from './ldr.ts';
@@ -643,8 +643,16 @@ export async function importQueuedFirmware(
   const fields = { version: 1, mode: 4, id };
   const body = encodeMenuConvergeRequest({ ...fields, sha256: new Uint8Array(32) }).subarray(0, -32);
   const request = { ...fields, sha256: await sha256(body) };
+  const start = (timeoutMs = call.timeoutMs): Promise<unknown> =>
+    whenFree(client, () => client.call('menu.converge', request, { ...call, timeoutMs }), call);
   try {
-    await whenFree(client, () => client.call('menu.converge', request, call), call);
+    await start(RESEND_MS).catch(async (error: unknown) => {
+      if (!isXyfError(error, 'timeout')) throw error;
+      // the question or its answer was lost: started again only if the OP-XY has not begun
+      if ((await sequenceReport(client, call)).state === 'running') return;
+      const left = await retryBusy(client, () => pendingFirmware(client, call), call);
+      if (left.some((e) => e.id === id)) await start();
+    });
   } catch (error) {
     if (isXyfError(error) && error.status !== null) return { ready: false, queued: true, reason: '' };
     throw error;
@@ -712,14 +720,14 @@ export async function addFirmwareTfw(
       client.fileSha256(path, parts?.length ?? data.length, call),
       sha256(parts ?? data),
     ]);
-    if (hex(stored) !== hex(expected))
+    if (!sameBytes(stored, expected))
       throw new Error(
         `A different file is queued for ${entry.name}. To replace it, remove ${existing.source} from system/xy-forever/inbox in Files, then add this file again.`,
       );
     if (parts) {
       // Sent again when this OP-XY needs other parts by now.
       const now = (await reducedTfw(client, data, call)) ?? data;
-      if (hex(await sha256(now)) !== hex(expected)) await sendFirmwareFile(client, path, now, transfer, sender);
+      if (!sameBytes(await sha256(now), expected)) await sendFirmwareFile(client, path, now, transfer, sender);
     }
     return { ...entry, outcome: 'pending' as const };
   }
@@ -731,7 +739,7 @@ export async function addFirmwareTfw(
   if (
     repair &&
     queued &&
-    hex(await client.fileSha256(`${INBOX}/${queued.name}`, data.length, call)) === hex(await sha256(sent))
+    sameBytes(await client.fileSha256(`${INBOX}/${queued.name}`, data.length, call), await sha256(sent))
   )
     return { ...entry, outcome: 'pending' as const };
   if (queued)

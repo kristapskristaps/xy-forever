@@ -26,11 +26,6 @@ static const char inbox_path[] = "/yaffs2/xy-forever/inbox-packs.json";
 static const char inbox_old[] = "/yaffs2/xy-forever/inbox-packs.json.old";
 ContentPage content XYF_DATA = {};
 
-static void content_copy(char* out, const char* in, U32 room) {
-    U32 n = 0;
-    for (; in[n] && n + 1 < room; ++n) out[n] = in[n];
-    out[n] = 0;
-}
 static bool key_same(const uint8_t* a, const uint8_t* b) {
     for (U32 i = 0; i != 8; ++i)
         if (a[i] != b[i]) return false;
@@ -54,7 +49,7 @@ static void content_carry(const xpk::Actual& was, const ContentRow* old, const x
             uint8_t* to = reinterpret_cast<uint8_t*>(&r);
             for (U32 b = 0; b != sizeof(ContentRow); ++b) to[b] = from[b];
         } else {
-            content_copy(r.name, p.id, sizeof(r.name));
+            xt::copy(r.name, p.id);
             r.folder[0] = 0;
             r.bytes = r.file = 0;
         }
@@ -107,8 +102,7 @@ void content_read_pack(U32 i) {
         file_client::read_file(path, 0, false, reinterpret_cast<uint8_t*>(json), sizeof(json), got, mounted) ==
             P::s_ok) {
         char name[32];
-        if (xpk::manifest_text(json, got, "name", name, sizeof(name)) && name[0])
-            content_copy(r.name, name, sizeof(name));
+        if (xpk::manifest_text(json, got, "name", name, sizeof(name)) && name[0]) xt::copy(r.name, name);
     }
     PackRecord record;
     pack_record_read(p.id, record);
@@ -156,8 +150,8 @@ U32 inbox_load() {
         if (!xt::hex_bytes(id, xt::length(id), f.key, 8)) continue;
         const char* const folder = json::text_field(e, "folder", sizeof(f.folder) - 1);
         const char* const name = json::text_field(e, "name", sizeof(f.name) - 1);
-        content_copy(f.folder, folder ? folder : "", sizeof(f.folder));
-        content_copy(f.name, name ? name : "", sizeof(f.name));
+        xt::copy(f.folder, folder ? folder : "");
+        xt::copy(f.name, name ? name : "");
         f.file = file;
         f.bytes = bytes;
         ++c.kept;
@@ -171,25 +165,33 @@ static InboxFact* inbox_find(const uint8_t* key, U32 file) {
         if (tables().facts[k].file == file && key_same(tables().facts[k].key, key)) return &tables().facts[k];
     return 0;
 }
-// a .tfw's pack name from its kept facts (inbox-packs.json, read first if the page has not), for the boot plan's
-// step label (usb_menu.hpp pack_title): its size and identity read as content_read_tfw reads them. False: no kept
-// name (not peeked yet, or unreadable), out "".
-bool inbox_name(const char* tfw, char* out, U32 room) {
-    ContentPage& c = content;
-    out[0] = 0;
-    if (!c.inbox && inbox_load() != P::s_ok) return false;
+// Both the page and the boot plan look up a .tfw by size and the first eight bytes of its declared digest.
+// An unknown header can still be peeked. A mount in progress makes the page try again on a later pass.
+enum class InboxHeader { retry, failed, unkeyed, keyed };
+static InboxHeader inbox_header(const char* tfw, uint8_t* key, U32& file) {
     char path[file_engine::max_path];
-    uint8_t record[file_client::record_bytes], head[xpk::identity_head], digest[32];
+    uint8_t record[file_client::record_bytes], head[xpk::identity_head];
     uint32_t got = 0;
-    if (!join(path, inbox_packs, "/", tfw)) return false;
-    if (file_client::mount_ready(mounted) != P::s_ok) return false; // (stat is a raw request)
+    if (!join(path, inbox_packs, "/", tfw)) return InboxHeader::failed;
+    if (file_client::mount_ready(mounted) != P::s_ok) return InboxHeader::retry; // stat is a raw request
     const file_client::Reply st = file_client::stat(path, record);
-    if (st.outcome || st.value || file_client::read_file(path, 0, true, head, sizeof(head), got, mounted) != P::s_ok ||
-        !xpk::tfw_identity(head, got, digest))
-        return false;
-    const InboxFact* f = inbox_find(digest, P::get32(record + 0x1c));
+    if (st.outcome || st.value || file_client::read_file(path, 0, true, head, sizeof(head), got, mounted) != P::s_ok)
+        return InboxHeader::failed;
+    file = P::get32(record + 0x1c);
+    const uint8_t* digest = xpk::tfw_identity(head, got);
+    for (U32 k = 0; k != 8; ++k) key[k] = digest ? digest[k] : 0;
+    return digest ? InboxHeader::keyed : InboxHeader::unkeyed;
+}
+// The boot plan's step label (usb_menu.hpp pack_title). False: no kept name, out "".
+bool inbox_name(const char* tfw, char* out, U32 room) {
+    out[0] = 0;
+    if (!content.inbox && inbox_load() != P::s_ok) return false;
+    uint8_t key[8];
+    U32 file;
+    if (inbox_header(tfw, key, file) != InboxHeader::keyed) return false;
+    const InboxFact* f = inbox_find(key, file);
     if (!f || !f->name[0]) return false;
-    content_copy(out, f->name, room);
+    xt::copy(out, f->name, room);
     return true;
 }
 // the kept facts written (the config job: inbox-packs.json whole), only those of
@@ -240,8 +242,8 @@ U32 inbox_store() {
     return code;
 }
 static void content_fill(ContentRow& r, const InboxFact& f, const char* id) {
-    content_copy(r.name, f.name[0] ? f.name : id, sizeof(r.name));
-    content_copy(r.folder, f.folder, sizeof(r.folder));
+    xt::copy(r.name, f.name[0] ? f.name : id);
+    xt::copy(r.folder, f.folder);
     r.bytes = f.bytes;
     r.read = f.bytes ? 1 : 2;
 }
@@ -250,28 +252,17 @@ bool content_read_tfw(U32 i) {
     ContentPage& c = content;
     const xpk::Pack& p = shown_packs().packs[i];
     ContentRow& r = shown_rows()[i];
-    if (!r.keyed) { // its own size and its identity (the kept facts' key): a stat and its header's first bytes
-        char path[file_engine::max_path];
-        uint8_t record[file_client::record_bytes], head[xpk::identity_head];
-        uint32_t got = 0;
-        if (!join(path, inbox_packs, "/", p.id)) {
-            r.read = 2;
-            return true;
-        }
-        if (file_client::mount_ready(mounted) != P::s_ok) { // (stat is a raw request) after a write: again later
+    if (!r.keyed) {
+        const InboxHeader header = inbox_header(p.id, r.key, r.file);
+        if (header == InboxHeader::retry) {
             c.peek_ms = now();
             return false;
         }
-        const file_client::Reply st = file_client::stat(path, record);
-        if (st.outcome || st.value ||
-            file_client::read_file(path, 0, true, head, sizeof(head), got, mounted) != P::s_ok) {
+        if (header == InboxHeader::failed) {
             r.read = 2;
             return true;
         }
-        uint8_t digest[32];
-        r.file = P::get32(record + 0x1c);
-        r.keyed = xpk::tfw_identity(head, got, digest) ? 1 : 2;
-        for (U32 k = 0; k != 8; ++k) r.key[k] = digest[k];
+        r.keyed = header == InboxHeader::keyed ? 1 : 2;
         return false; // the lookup or the peek: the next pass
     }
     if (r.keyed == 1)
@@ -313,8 +304,8 @@ void content_peeked() {
         }
         for (U32 k = 0; k != 8; ++k) f->key[k] = c.peek_key[k];
         f->file = c.peek_file;
-        content_copy(f->folder, ok ? pack_peek.folder : "", sizeof(f->folder));
-        content_copy(f->name, ok ? pack_peek.name : "", sizeof(f->name));
+        xt::copy(f->folder, ok ? pack_peek.folder : "");
+        xt::copy(f->name, ok ? pack_peek.name : "");
         f->bytes = ok ? pack_peek.bytes : 0;
         if (c.inbox == 1) c.inbox = 2;
         if (same) content_fill(shown_rows()[c.peek_row], *f, pack_peek.tfw);
@@ -425,7 +416,7 @@ bool content_rows(xmenu::State& s) {
         if (short_kib && !disk_refusal()) disk[0] = 0; // deleted packs still free space: not known until they are gone
     }
     if (!xt::same(disk, c.disk)) {
-        content_copy(c.disk, disk, sizeof(c.disk));
+        xt::copy(c.disk, disk);
         changed = true;
     }
     s.disk_text = c.disk;

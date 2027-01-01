@@ -53,8 +53,9 @@ void menu_begin(Result& r, Menu& m) {
 // Once A serves: the rows, marks, the save on leaving; a settings line becomes the status.
 void settings_step(Menu& m) {
     const char* line = 0;
-    const bool saving = app.pack_op != 0;
+    const bool saving = app.pack_op != 0, edits = saving || app.mods_edited;
     if (xy_forever::usb_menu::settings_view(app, line)) dirty = 1;
+    if (edits) app.pending = true; // taken: it waits from here on, for a SHIFT + m4 before jobs_step looks (menu_state)
     if (saving && !app.pack_op && app.pack_result) { // a pack change not saved: said on the page shown, and no boot
         XYF_SIM_LOG("menu: pack change not saved: %s", app.pack_result);
         if (xyf::menu::boots(xyf::menu::Action(app_action))) app_action = 0;
@@ -111,18 +112,18 @@ void held_step(Result& r) {
 
 // The tutorial's own pass. What covers it takes the keys, so PLAY's hold ends. It ends for what Home has to say: storage that
 // is gone, a change a computer has to repeat. Its last page also ends once a computer sends something: Home's USB mark
-// shows that. A stuck USB link waits for Home.
+// shows that. Not while the install page follows it, whose upload that is. A stuck USB link waits for Home.
 void lesson_step(bool lost) {
     namespace U = xy_forever::usb_menu;
     if (!lesson_shown()) return;
+    const uint32_t t = ms_since(result.start_cycles);
     if (lost || app.storage == xyf::menu::storage_unavailable || U::must_repeat() ||
-        (lesson.page == xyf::tutorial::end && (U::host_marks() & 4u))) {
+        (lesson.page == xyf::tutorial::end && (U::host_marks() & 4u) && !xyf::tutorial::asks(lesson, t))) {
         xyf::tutorial::leave(lesson);
         return lesson_changed();
     }
-    if (U::trust_prompt() || uninstall_runs() || xy_forever::mods_io::converging() || xy_forever::mods_io::page_waits())
-        end_hold();
-    if (xyf::tutorial::pass(lesson, ms_since(result.start_cycles))) lesson_changed();
+    if (U::trust_prompt() || uninstall_runs() || plan_covers() || xy_forever::mods_io::page_waits()) end_hold();
+    if (xyf::tutorial::pass(lesson, t)) lesson_changed();
 }
 
 // home answers every USB command; CONTINUE leaves home to boot the default. True: it left.
@@ -174,7 +175,7 @@ void storage_step() {
 // The boot plan's and the content switch's work: the progress screen, pending, the first row, the status line.
 void jobs_step(Menu& m) {
     if (const uint32_t redraw = xy_forever::mods_io::pump()) // the progress screen
-        if (xy_forever::mods_io::converging()) {
+        if (plan_covers()) {
             XYF_SIM_ONLY(redraw == 1 ? log_progress() : void());
             dirty = 1;
         }
@@ -252,6 +253,7 @@ void take_picks() {
         const bool taken = xy_forever::mods_io::startup(app.picked) == xyf::usbp::s_ok;
         XYF_SIM_LOG("menu: base %s: %s", taken ? "picked" : "refused", app.picked);
         app.picked[0] = 0;
+        if (taken) app.pending = true; // (as in settings_step)
     }
     const uint32_t set = app.settings_picked;
     app.settings_picked = 0;
@@ -354,7 +356,8 @@ Pass action_step(Result& r, Menu& m, bool lost, uint32_t action) {
     // the key found nothing pending, then home_pump took a change over USB before the
     // action runs here, or the active workspace, firmware.version or the mods are not the default's: converge first
     if (action == uint32_t(Action::continue_boot) &&
-        (xy_forever::mods_io::unsaved() || xy_forever::usb_menu::content_reading() || // (saved pack changes not known)
+        (app.pending || // (the library read again since: another default)
+         xy_forever::mods_io::unsaved() || xy_forever::usb_menu::content_reading() || // (saved pack changes not known)
          mods_unknown() || // (nor the mods')
          xy_forever::mods_io::workspace_mismatch() || xy_forever::mods_io::version_mismatch() ||
          xy_forever::usb_menu::test_mods_in()))
@@ -597,8 +600,17 @@ void refresh_catalog() {
     xyf::menu::rescan(app, xy_forever::xyf_boot::catalog()); // the data, never the page shown
     // home's values (the startup firmware, pending, the marks) back at once: a key later in this pass (the host's,
     // after a write's window close) reads them, and knob 2 stepped from no firmware to the top row
-    xy_forever::mods_io::menu_state(app);
-    app_action = 0;
+    const bool same_changes = xy_forever::mods_io::library_read(app);
+    // An action asked for just before, which the loop has not run yet, stays only while it is for what the owner saw: a
+    // delete mark for that firmware, an undo for those changes. The others check it when they run: a start, the startup
+    // firmware at its m4 (action_step) or its own by name (converge_once); the uninstall, its page's check.
+    using xyf::menu::Action;
+    const Action asked = Action(app_action);
+    if (asked == Action::mark_base ? !xyf::menu::still_marks(app) :
+                                     !same_changes && (asked == Action::undo_change || asked == Action::undo_all)) {
+        XYF_SIM_LOG("menu: action %u dropped: the library changed", app_action);
+        app_action = 0;
+    }
     dirty = 1;
 }
 void host_view() {

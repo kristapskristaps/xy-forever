@@ -32,8 +32,7 @@ Shows the startup firmware and the version of XY Forever.
 
 To return to stock, XY Forever needs the original OS 1.2.1 and its factory files. When they’re already
 on your OP-XY, **Device → Uninstall** goes straight to confirmation, then checks them before changing anything. If anything is missing, the website
-offers to add the original firmware during setup or when you choose **Uninstall**. You can skip this
-during setup and keep using XY Forever.
+offers to add the original firmware when you choose **Uninstall**.
 
 1. Use your own copy of the official 1.2.1 `.tfw` or choose **Download 1.2.1 from teenage engineering**.
    Keep a copy on your computer. You won’t need to use the manufacturer’s updater.
@@ -117,7 +116,7 @@ mods.
 - **Add mods:** drop or choose one or more `.xymod` files. Each is checked, sent and turned on. A file that can't be
   used says why, and the others are still added. A mod you have already is replaced.
 - **All, On only, Off only, Synths, Drums, Samplers, Effects, Players, Extensions** pick what the list shows, sorted by
-  kind, then name. A mod you turn off under On only, or on under Off only, stays listed until you pick another.
+  name. A mod you turn off under On only, or on under Off only, stays listed until you pick another.
 - **On / off** waits for the next time Open-XY starts, and shows in orange until then. The OP-XY lists it on its
   [review](menu.md#review) page, where you can undo it or apply it without booting.
 - A mod that is on but didn't load the last time Open-XY started says why, for example that there wasn't enough memory

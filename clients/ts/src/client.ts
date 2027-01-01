@@ -145,12 +145,25 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
 }
 
 export async function sha256(data: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', data.slice()));
+  // Web Crypto snapshots the view on entry. Keep the copy for shared or resizable storage.
+  const buffer = data.buffer;
+  const input =
+    buffer instanceof ArrayBuffer && !('resizable' in buffer && buffer.resizable)
+      ? new Uint8Array(buffer, data.byteOffset, data.byteLength)
+      : data.slice();
+  return new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', input));
 }
 
 /** Lowercase hex of bytes. */
 export function hex(bytes: Uint8Array): string {
-  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return v1.toHex(bytes);
+}
+
+/** @internal Compare file data and digests without making two hex strings. */
+export function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
 }
 
 function number(text: string | undefined, fallback: number): number {

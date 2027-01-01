@@ -83,11 +83,14 @@ enum Why : uint32_t {
 };
 enum ConvergeState : uint32_t { converge_idle = 0, converge_running, converge_boot, converge_failed, converge_note };
 bool menu_state(xyf::menu::State& app);
+// The library was read again: menu_state at once, the changes list made anew. True: it lists the same changes.
+bool library_read(xyf::menu::State& app);
 void converge_begin(uint32_t why, uint32_t doubt = 0); // doubt: why_power_on's (A's Doubt bits)
 // The plan just begun (why_apply_stay) is a boot once's: whether it ended well, no STOP taken, so that the boot goes on.
 void converge_before_once();
 bool converge_goes_on();
 bool converging();
+bool importing(); // why_import's plan runs
 bool stays(); // the running plan ends in the menu, not in a boot
 bool start_looked(); // the start looked for an unfinished plan (pump), or the saved configuration cannot be read
 bool settling(); // why_apply_stay's plan is done, the record and the packs are read again before the menu shows
