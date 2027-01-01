@@ -169,6 +169,8 @@ struct State {
         mods_resume; // mods_resume: m4 on paused mods (the caller deletes what pauses them, and clears it)
     // the caller's too: the description of the mod in row mods_about_row - 1 of the table (0: none read)
     const char* mods_about;
+    const char* mods_guide;
+    bool guide_open;
     uint32_t mods_about_row;
     // what the Uninstall page restores, as the look at its files found it (names and sizes; the whole check runs once
     // the owner has confirmed), or as an uninstall that found damaged files offers it instead (the caller's, every pass:
@@ -235,6 +237,10 @@ inline open_xy::Row* selected_mod(const State& s) {
 inline const char* selected_about(const State& s) {
     const bool own = selected_mod(s) && s.mods_about_row == s.mods->list[s.mods_selected] + 1u;
     return own ? s.mods_about : 0;
+}
+// Only after the selected row's text has arrived.
+inline const char* selected_guide(const State& s) {
+    return selected_about(s) && s.mods_guide && *s.mods_guide ? s.mods_guide : 0;
 }
 // What SHIFT + m3 does on the Mods page to the mods listed: on, those whose file is not bad; off, once all of them are.
 enum class AllMods : uint32_t { none, on, off };

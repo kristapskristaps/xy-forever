@@ -180,6 +180,7 @@ AllMods all_mods(const State& s) {
 }
 
 void show_mods(State& s, uint32_t filter) {
+    s.guide_open = false;
     open_xy::Table& t = *s.mods;
     s.mods_rows[t.filter] = uint16_t(s.mods_selected);
     open_xy::show(t, filter, true);
@@ -438,6 +439,13 @@ Action key(State& s, uint32_t k, bool pressed) {
         return Action::redraw;
     }
     if (!pressed) return Action::none;
+    if (s.screen == Screen::mods && selected_guide(s)) {
+        if (k == key_knob1 + 2 || (s.guide_open && k == m1)) {
+            s.guide_open = !s.guide_open;
+            return Action::redraw;
+        }
+        if (s.guide_open && k != m4) return Action::none;
+    }
     s.pressed = true; // a failure's line stays until a key: the caller's home line, the pages' own here
     const bool said = page_note(s) != 0;
     s.note = s.settings_note = s.pack_result = s.changes_note = s.base_note = s.mods_line = s.mods_note = 0;

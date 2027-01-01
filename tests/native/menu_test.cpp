@@ -652,3 +652,29 @@ TEST_CASE("a rescan keeps the uninstall's check, a key not seen yet and the Sett
     menu::rescan(s, &cat);
     REQUIRE((s.screen == Screen::uninstall && s.can_uninstall() && menu::key(s, m2, true) == Action::redraw && s.hold));
 }
+
+TEST_CASE("Mods: knob 3 shows only this mod's guide and blocks edits until back") {
+    static open_xy::Table t;
+    open_xy::clear(t);
+    t.files = 2;
+    strcpy(t.rows[0].name, "alpha");
+    strcpy(t.rows[1].name, "beta");
+    t.order[1] = 1;
+    menu::State s;
+    menu::start(s, &cat);
+    s.storage = menu::storage_ready;
+    s.screen = Screen::mods;
+    s.mods = &t;
+    menu::show_mods(s, 0);
+    const auto knob3 = knob1 + 2;
+    REQUIRE(press(s, knob3) == Action::none);
+    s.mods_about = "Summary";
+    s.mods_about_row = t.list[0] + 1u;
+    s.mods_guide = "Hold MIX and tap REC.";
+    REQUIRE((press(s, knob3) == Action::redraw && s.guide_open));
+    REQUIRE((press(s, m2) == Action::none && press(s, m3) == Action::none && !s.mods_edited));
+    REQUIRE((press(s, m1) == Action::redraw && !s.guide_open && s.screen == Screen::mods));
+    REQUIRE((press(s, knob3) == Action::redraw && press(s, knob3) == Action::redraw && !s.guide_open));
+    REQUIRE((turn(s, 2, 1) == Action::redraw && !menu::selected_guide(s)));
+    REQUIRE(press(s, knob3) == Action::none);
+}
