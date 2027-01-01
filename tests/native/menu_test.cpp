@@ -667,14 +667,25 @@ TEST_CASE("Mods: knob 3 shows only this mod's guide and blocks edits until back"
     s.mods = &t;
     menu::show_mods(s, 0);
     const auto knob3 = knob1 + 2;
-    REQUIRE(press(s, knob3) == Action::none);
+    REQUIRE((press(s, knob3) == Action::none && s.guide_pending && !s.mods_line));
     s.mods_about = "Summary";
     s.mods_about_row = t.list[0] + 1u;
     s.mods_guide = "Hold MIX and tap REC.";
-    REQUIRE((press(s, knob3) == Action::redraw && s.guide_open));
+    REQUIRE((menu::guide_step(s) && s.guide_open && !s.guide_pending));
     REQUIRE((press(s, m2) == Action::none && press(s, m3) == Action::none && !s.mods_edited));
     REQUIRE((press(s, m1) == Action::redraw && !s.guide_open && s.screen == Screen::mods));
     REQUIRE((press(s, knob3) == Action::redraw && press(s, knob3) == Action::redraw && !s.guide_open));
     REQUIRE((turn(s, 2, 1) == Action::redraw && !menu::selected_guide(s)));
+    REQUIRE((press(s, knob3) == Action::none && s.guide_pending && !s.mods_line));
+    REQUIRE((turn(s, 2, -1) == Action::redraw && !s.guide_pending && !menu::guide_step(s)));
+    REQUIRE(turn(s, 2, 1) == Action::redraw);
     REQUIRE(press(s, knob3) == Action::none);
+    s.mods_about_row = t.list[1] + 1u;
+    s.mods_guide = s.mods_about = ""; // a completed read, even without a description
+    REQUIRE((menu::guide_step(s) && !s.guide_open && !s.guide_pending));
+    REQUIRE((s.mods_line && !strcmp(s.mods_line, "This mod has no guide.") && menu::informs(s.mods_line)));
+    REQUIRE((!menu::passing_step(s, 100) && menu::passing_due(s) == 100 + menu::passing_ms));
+    REQUIRE((menu::passing_step(s, 100 + menu::passing_ms) && !menu::page_note(s)));
+    REQUIRE((press(s, knob3) == Action::redraw && menu::page_note(s) && !s.mods_edited));
+    REQUIRE((turn(s, 2, -1) == Action::redraw && !menu::page_note(s)));
 }

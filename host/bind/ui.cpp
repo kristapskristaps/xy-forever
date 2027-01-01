@@ -441,6 +441,7 @@ void bind_flow(nb::module_ m) {
         flow_state.mods_guide = guide;
         flow_state.mods_about = text;
         flow_state.mods_about_row = flow_state.mods->list[flow_state.mods_selected] + 1u;
+        menu::guide_step(flow_state);
         return nb::bytes(text, std::strlen(text));
     });
     // the mods the next boot deletes, by ID

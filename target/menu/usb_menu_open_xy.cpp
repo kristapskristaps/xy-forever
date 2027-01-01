@@ -161,6 +161,7 @@ void publish(xmenu::State& s) {
     page.ready = 1;
     page.removed = 0;
     page.about = 0; // (its file may be another now)
+    s.guide_pending = false;
     menu_log_event("mods: read");
 #if defined(XYF_SIM)
     ::xyf_sim::log("mods: %u read", unsigned(t.files));
@@ -434,6 +435,7 @@ bool open_xy_step(xmenu::State& s, const char*& line) {
     s.mods_about_row = page.about;
     s.mods_guide = page.about ? about_text() + ox::about_bytes : 0;
     if (!xmenu::selected_guide(s)) s.guide_open = false;
+    if (xmenu::guide_step(s)) changed = true;
     return changed;
 }
 const ox::Table* open_xy_mods() { return page.ready ? &table() : 0; }
