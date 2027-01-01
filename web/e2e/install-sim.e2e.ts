@@ -180,7 +180,7 @@ async function open(
     // a page from route.fulfill has no address of its own: Chrome then asks before it reaches the relay on 127.0.0.1
     await page.context().grantPermissions(['local-network-access']);
     await page.route(
-      (url) => url.href.startsWith(`${base}/install/`),
+      (url) => url.href.startsWith(new URL(arrive, base).href),
       async (route) => {
         const response = await route.fetch();
         const html = (await response.text()).replace('<head>', `<head><script type="module">${devices}</script>`);
@@ -437,8 +437,14 @@ async function simulatedTrack5(sim: SimInfo, bytes: Uint8Array): Promise<void> {
 
 /** A device with another firmware's content installed and an owner's files. Inspect the web app's requests and the resulting media.
  * previous: instead of OS 1.2.1 (no upgrade/ copy, no library entry), only the OS it ran before XY Forever, as library
- * entry previous under that name, version 0.0.8. Its bytes must also differ from stock to exercise fallback. */
-async function installedWithOtherContent(build: string, interrupted: boolean, previous: string | null = null) {
+ * entry previous under that name, version 0.0.8. Its bytes must also differ from stock to exercise fallback.
+ * kept: what an install earlier in this tab left for its page, which is not opened: straight to Manage. */
+async function installedWithOtherContent(
+  build: string,
+  interrupted: boolean,
+  previous: string | null = null,
+  kept: object | null = null,
+) {
   test.setTimeout(60_000);
   const candidate = readFileSync(build);
   const stock = readFileSync(found.fixtures['stock_os_ldr']!);
@@ -553,7 +559,15 @@ async function installedWithOtherContent(build: string, interrupted: boolean, pr
       },
     };
   };
-  const page = await open(relay.url, true, { bytes: candidate, visible: () => serialVisible });
+  const page = await open(relay.url, true, {
+    bytes: candidate,
+    visible: () => serialVisible,
+    ...(kept && {
+      arrive: '/manage/',
+      prepare: (tab: Page) =>
+        tab.addInitScript((state) => sessionStorage.setItem('xyf.install', state), JSON.stringify(kept)),
+    }),
+  });
   await foundInstalled(page);
   return {
     sim,
@@ -599,6 +613,8 @@ test('uninstalls to a verified stock partition, then installs again from the sam
   const { sim, page, relay, file, candidate, stock, starts, showSerial } = await installedWithOtherContent(
     verifiedBuild(found),
     false,
+    null,
+    { copied: true, written: true, lesson: 'over', newer: 'over' },
   );
   try {
     await nav(page, 'Device').click();
@@ -1017,6 +1033,18 @@ sys.stdout.buffer.write(held.archive(files))`;
 }
 const chooseNewer = (page: Page, name: string, buffer: Buffer): Promise<void> =>
   page.getByTestId('newer').locator('input[type=file]').setInputFiles({ name, mimeType: '', buffer });
+/** The file dropped on the box, as the browser hands it to the page. */
+const dropNewer = async (page: Page, name: string, buffer: Buffer): Promise<void> => {
+  const dataTransfer = await page.evaluateHandle(
+    ([file, base64]) => {
+      const dropped = new DataTransfer();
+      dropped.items.add(new File([Uint8Array.from(atob(base64!), (c) => c.charCodeAt(0))], file!));
+      return dropped;
+    },
+    [name, buffer.toString('base64')],
+  );
+  await page.getByTestId('newer-drop').dispatchEvent('drop', { dataTransfer });
+};
 const newerIs = (page: Page, state: string): Promise<void> =>
   expect(page.getByTestId('newer')).toHaveAttribute('data-state', state);
 /** Sent (the bar's first tenth), and unpacked now. */
@@ -1035,11 +1063,13 @@ test('OP-XY 1.2.6 chosen during the setup is added behind the tutorial, which go
     'href',
     'https://teenage.engineering/_software/op-xy/opxy_firmware_1_2_6.tfw',
   );
-  await chooseNewer(page, 'notes.txt', Buffer.from('not a firmware'));
+  await press(page, 'I have the file');
+  await newerIs(page, 'file');
+  await dropNewer(page, 'notes.txt', Buffer.from('not a firmware'));
   await expect(page.getByTestId('newer').getByRole('alert')).toHaveText(
-    'notes.txt is no OP-XY firmware. Choose OP-XY 1.2.6.',
+    'notes.txt isn’t OP-XY firmware. Choose the OP-XY 1.2.6 file.',
   );
-  await chooseNewer(page, 'opxy_firmware_1_2_6.tfw', tfw);
+  await dropNewer(page, 'opxy_firmware_1_2_6.tfw', tfw);
   await newerIs(page, 'ready');
   await control(sim.control, 'set a_slow_ms 0');
   await setupDone(sim);
@@ -1087,6 +1117,7 @@ test('a release without a tutorial: OP-XY 1.2.6 chosen after the setup, stopped 
   await newerIs(page, 'ask');
   await key(sim, STOP); // the tutorial this simulator's own build offers
   await control(sim.control, 'set a_slow_ms 200');
+  await press(page, 'I have the file');
   await chooseNewer(page, 'opxy_firmware_1_2_6.tfw', tfw);
   await stepIs(page, 5, 'now');
   await untilPage(page, 'the import', () => unpacks(page));
