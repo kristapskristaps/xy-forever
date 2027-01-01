@@ -361,7 +361,8 @@ void draw_content(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome
 void draw_mods(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome* chrome) {
     const open_xy::Table* const t = s.mods;
     const uint32_t k = 7 - boxed;
-    const char* const guide = selected_guide(s);
+    const char* const about = selected_about(s);
+    const char* const guide = about && s.mods_guide && *s.mods_guide ? s.mods_guide : 0;
     if (guide && s.guide_open) {
         ui::head(fb, selected_mod(s)->name, "how to use", false, chrome, s.shift_held);
         font::paragraph(fb, 10, 52, guide, 460, 9u - 2 * boxed, tone::fg);
@@ -420,7 +421,7 @@ void draw_mods(uint16_t* fb, const State& s, uint32_t boxed, const ui::Chrome* c
     const bool two = font::width(whole.add(size).text, tiny) > 158;
     font::draw(fb, 315, 43, two ? facts.text : whole.text, tiny, tone::grey, gfx::black, 158);
     if (two) font::draw(fb, 315, 57, size, tiny, tone::grey);
-    font::paragraph(fb, 315, two ? 76 : 62, selected_about(s), 157, 9u - 2 * boxed - (two ? 1u : 0u), tone::fg);
+    font::paragraph(fb, 315, two ? 76 : 62, about, 157, 9u - 2 * boxed - (two ? 1u : 0u), tone::fg);
     const AllMods all = all_mods(s);
     switch_labels(fb, s, open_xy::gone(*mod), open_xy::on(*mod),
                   !open_xy::fixed(*t) && (open_xy::on(*mod) || !mod->problem), !open_xy::fixed(*t),
