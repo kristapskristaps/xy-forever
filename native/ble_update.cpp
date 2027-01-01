@@ -206,7 +206,9 @@ struct Session {
         if (!greet(0xbb, 2500)) return false;
         Identity current = {};
         if (!info(current) || !current.loader || current.version != peer.version) return false;
-        return command(0xee);
+        // The chip answers this one only after the command above: a greeting sent before the session opened is read here,
+        // not by prepare, which erases.
+        return command(0xee) && info(current) && current.loader && current.version == peer.version;
     }
     bool program(U32 product, const Byte* image) {
         Frame f = {};
@@ -297,8 +299,6 @@ Result run(Platform& io, Task task, Byte* image, U32 size, const hash::Digest& p
     if (task == Task::probe) {
         if (peer.version != Version::original && peer.version != Version::target) return Result::peer;
         if (!link.enter(peer)) return Result::peer;
-        Identity check = {};
-        if (!link.info(check) || !check.loader || check.version != peer.version) return Result::peer;
         return link.launch(peer.version, true) ? Result::probed : Result::unconfirmed;
     }
     if (!resume) {

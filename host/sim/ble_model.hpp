@@ -45,7 +45,8 @@ enum class Fault {
     no_runtime,
     bad_readback,
     marker_failed,
-    low_at_prepare
+    low_at_prepare,
+    session_greeting // one more loader greeting, sent just before the session opened
 };
 
 class Model : public Platform {
@@ -78,7 +79,7 @@ public:
     bool receive(Wire& wire, U32 timeout_ms) override;
     bool valid() const;
     bool updated() const;
-    bool unsafe = false;
+    bool unsafe = false, greets = false;
 
 protected:
     virtual bool persist_flash() { return true; }

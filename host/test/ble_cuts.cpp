@@ -109,6 +109,12 @@ void faults(const Bytes& image, const hash::Digest& pin) {
         assert(start.boot(Task::update) == Result::verified && start.chunks == 988);
         start.confirmed();
     }
+    // A greeting still on its way when the session opens comes before the first erase, and stops nothing.
+    Media late;
+    Rig crossed(late, image, pin);
+    crossed.fault = Fault::session_greeting;
+    assert(crossed.boot(Task::update) == Result::verified && crossed.prepares == 1);
+    crossed.confirmed();
     for (Fault f :
          {Fault::silence, Fault::bad_crc, Fault::stale_route, Fault::foreign, Fault::wrong_loader, Fault::late_greeting,
           Fault::lost_prepare, Fault::lost_chunk, Fault::lost_finish, Fault::refuse, Fault::forever_busy, Fault::stuck,

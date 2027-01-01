@@ -108,6 +108,7 @@ bool Model::request(const Frame& f) {
             point("enter");
         } else {
             chip.session = true;
+            greets = fault == Fault::session_greeting;
             point("session");
         }
         return true;
@@ -212,7 +213,13 @@ bool Model::receive(Wire& wire, U32 timeout_ms) {
     Frame f = {};
     f.sequence = chip.sequence++;
     ++millis;
-    if (!chip.reply_ready || (fault == Fault::late_greeting && chunks == 494)) {
+    if (greets) {
+        greets = false;
+        f.route = 0x31;
+        f.type = 5;
+        f.size = 1;
+        f.data[0] = 0xbb;
+    } else if (!chip.reply_ready || (fault == Fault::late_greeting && chunks == 494)) {
         if (chip.session && fault != Fault::late_greeting) return false;
         f.route = 0x31;
         f.type = 5;
