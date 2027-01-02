@@ -103,6 +103,11 @@ uint32_t print_of(uint32_t inode, uint32_t size, const uint8_t* data, uint32_t n
 static const uint32_t about_bytes = 256; // (Open-XY's site takes 160 characters)
 // One optional how_to string for the selected row only, including the terminator.
 static const uint32_t guide_bytes = 241;
+// Only a matching, parsed manifest of a known kind can address a saved guide.
+bool guide_key(const Row& r);
+// A saved guide is one printable ASCII line including its final LF. Fill an empty guide from it.
+// Return the replacement line length in saved (capacity guide_bytes), zero when no write is needed.
+uint32_t keep_guide(char* guide, char* saved, uint32_t bytes);
 void about(const char* text, uint32_t n, char* out, uint32_t room, bool guide = false);
 // settings.json's text (n 0: missing). Switches not made in it yet stay, but in a newer one. settings_unread: it can't be
 // read (every switch goes).

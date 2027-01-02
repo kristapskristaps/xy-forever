@@ -939,6 +939,21 @@ uint32_t kind_filter(const Row& r) { // the filter of r's kind; filters: none ha
     return filter_kinds + i;
 }
 }
+bool guide_key(const Row& r) { return r.problem == p_none && kind_filter(r) != filters; }
+uint32_t keep_guide(char* guide, char* saved, uint32_t bytes) {
+    bool valid = bytes > 1 && bytes <= guide_bytes && saved[bytes - 1] == '\n';
+    for (uint32_t i = 0; valid && i + 1 < bytes; ++i) valid = saved[i] >= ' ' && saved[i] <= '~';
+    if (valid) {
+        saved[bytes - 1] = 0;
+        if (!*guide) xt::copy(guide, saved, guide_bytes);
+        if (xt::same(guide, saved)) return 0;
+    }
+    if (!*guide) return 0;
+    xt::copy(saved, guide, guide_bytes);
+    const uint32_t n = xt::length(saved);
+    saved[n] = '\n';
+    return n + 1;
+}
 bool lists(const Row& r, uint32_t filter) {
     if (filter == filter_on || filter == filter_off) return on(r) == (filter == filter_on) || r.kept == filter;
     return filter == filter_all || kind_filter(r) == filter;

@@ -117,6 +117,8 @@ settings stay as they are meanwhile. For a build added before XY Forever noted t
 - When **push knob 3 for guide** appears below the description, push the third knob from the left to read the guide.
   Press **m1** or push the same knob again to return. If the mod has no guide, pushing knob 3 briefly shows
   **This mod has no guide.**
+  When the Mods list loads, XY Forever saves a copy of each guide. If an update has no guide, you still see
+  the last one saved for that mod ID and type. Its controls may have changed. A new guide takes its place.
 - **m2** deletes the selected mod at the next boot; until then **m2** again keeps it.
 - **m3**, or a push on the mid grey knob, turns the selected mod on or off.
 - **SHIFT + m3** turns every mod listed on, or off if they all are. It leaves the other kinds alone.

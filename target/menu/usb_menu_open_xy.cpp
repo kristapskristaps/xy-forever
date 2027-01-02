@@ -34,6 +34,7 @@ const U32 about_at = switches_at + ox::switches_bytes;
 const U32 text_at = (about_at + ox::about_bytes + ox::guide_bytes + 63u) & ~63u;
 const U32 text_bytes = XYF_MODS_LIST_END - XYF_MODS_LIST_BEGIN - text_at, half = (text_bytes / 2) & ~63u;
 static_assert(half > ox::max_settings + 1024, "room for settings.json and one more entry");
+static_assert(text_bytes >= ox::max_manifest + file_client::piece_max + ox::guide_bytes, "scratch guide");
 const U32 load_piece = 0x4000, head_piece = file_client::piece_max, slice_ms = 12, again_ms = 500, tries = 3,
           rest_ms = 100;
 ox::Table& table() { return *XYF_PTR(ox::Table*, XYF_MODS_LIST_BEGIN); }
@@ -119,6 +120,29 @@ U32 read_print(const char* path, uint32_t& print, uint32_t& got) {
         print = ox::print_of(P::get32(record + 4), P::get32(record + 0x1c), p, got);
     return code;
 }
+// The background scan remembers embedded guides. Selection only reads a missing guide. Reuse the
+// manifest scratch space once parsed. Cache failures never change the package or its status.
+void mod_guide(const ox::Row& r, const char* data, U32 bytes, char* selected) {
+    char* const guide = selected ? selected : text() + ox::max_manifest + head_piece;
+    ox::about(data, bytes, guide, ox::guide_bytes, true);
+    if (!ox::guide_key(r) || (selected ? *guide != 0 : *guide == 0) || test_mods_in()) return;
+    char path[file_engine::max_path], name[sizeof(r.id) + sizeof(r.kind) + 1];
+    if (!join(name, r.id, ".", r.kind) || !join(path, "/yaffs2/xy-forever/guides/", name) ||
+        !storage_server::own_area(path))
+        return;
+    auto* const buf = reinterpret_cast<uint8_t*>(text());
+    uint32_t got = 0;
+    const U32 code = file_client::read_file(path, 0, true, buf, ox::guide_bytes + 1, got, mounted);
+    if (code != P::s_ok && code != P::s_not_found) return;
+    const U32 n = ox::keep_guide(guide, text(), got);
+    if (!n || closing || file_client::left_out() || enter_writes() != P::s_ok) return;
+    const char part[] = "/yaffs2/xy-forever/guides/.part";
+    uint32_t written, back, error;
+    bool gone;
+    if (file_client::write_file(part, buf, n, xyf::crc::update(0, buf, n), written, back, mounted) == P::s_ok)
+        file_client::replace(part, path, error, mounted, gone);
+    writes_ms = now(); // Batch a first scan in the normal idle-close window.
+}
 // One file's header and manifest: nearly always its first piece holds both. False: again later. about: its description
 // too, into about_bytes (none for a file whose manifest can't be read).
 bool read_head(ox::Row& r, char* about = 0) {
@@ -137,10 +161,10 @@ bool read_head(ox::Row& r, char* about = 0) {
         }
         if (code == P::s_ok) {
             const bool whole = bytes && (r.problem == ox::p_none || r.problem == ox::p_misnamed);
-            if (about && whole) {
+            if (whole) {
                 const char* const data = reinterpret_cast<const char*>(p) + at;
-                ox::about(data, bytes, about, ox::about_bytes);
-                ox::about(data, bytes, about + ox::about_bytes, ox::guide_bytes, true);
+                if (about) ox::about(data, bytes, about, ox::about_bytes);
+                mod_guide(r, data, bytes, about ? about + ox::about_bytes : 0);
             }
             return true;
         }
@@ -422,7 +446,7 @@ bool open_xy_step(xmenu::State& s, const char*& line) {
         storage_free()) {
         const U32 start = now();
         do page.wait_ms = read_step(&s) ? 0u : now() | 1u;
-        while (on_page && !page.wait_ms && page.stage != rd_done && now() - start < slice_ms);
+        while (on_page && !closing && !page.wait_ms && page.stage != rd_done && now() - start < slice_ms);
         changed = changed || page.stage == rd_done;
     }
     s.mods = page.ready ? &table() : 0;

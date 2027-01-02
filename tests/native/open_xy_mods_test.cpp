@@ -561,3 +561,44 @@ TEST_CASE("optional mod instructions are bounded and separate from the summary")
     CHECK(guide(",\"how_to\":\"" + std::string(241, 'a') + "\"") == "");
     CHECK(guide(",\"how_to\":\"bad\\u0000text\"") == "");
 }
+
+TEST_CASE("the last complete guide survives missing instructions and a new one takes precedence") {
+    char saved[guide_bytes], shown[guide_bytes] = "Hold MIX.";
+    const uint32_t n = keep_guide(shown, saved, 0);
+    REQUIRE(std::string(saved, n) == "Hold MIX.\n");
+    CHECK(keep_guide(shown, saved, n) == 0); // unchanged: no second write
+    shown[0] = 0;
+    CHECK(keep_guide(shown, saved, n - 1) == 0); // truncated
+    CHECK_FALSE(shown[0]);
+    saved[n - 1] = '\n';
+    CHECK(keep_guide(shown, saved, n) == 0);
+    CHECK(std::string(shown) == "Hold MIX.");
+    std::strcpy(shown, "Press PLAY.");
+    const auto next = keep_guide(shown, saved, n);
+    REQUIRE(std::string(saved, next) == "Press PLAY.\n");
+    shown[0] = 0;
+    saved[1] = 0;
+    CHECK(keep_guide(shown, saved, next) == 0);
+    CHECK_FALSE(shown[0]);
+    std::memset(saved, 'x', sizeof(saved));
+    saved[guide_bytes - 1] = '\n';
+    CHECK(keep_guide(shown, saved, guide_bytes + 1) == 0);
+    CHECK_FALSE(shown[0]);
+    CHECK(keep_guide(shown, saved, guide_bytes) == 0);
+    CHECK(std::string(shown) == std::string(240, 'x'));
+}
+
+TEST_CASE("only matching module IDs and known kinds participate in guide storage") {
+    const auto allowed = [](const std::string& id, const std::string& kind) {
+        Row r = {};
+        std::strcpy(r.id, "halo");
+        const auto m = manifest(id, "", kind);
+        xyf::open_xy::manifest(r, m.data(), uint32_t(m.size()));
+        return guide_key(r);
+    };
+    CHECK(allowed("halo", "synth"));
+    CHECK(allowed("halo", "sample"));
+    CHECK_FALSE(allowed("halo", "../"));
+    CHECK_FALSE(allowed("other", "synth"));
+    CHECK_FALSE(allowed("../halo", "synth"));
+}
